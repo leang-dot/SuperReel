@@ -1,6 +1,6 @@
 {
   "name": "superreel",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "description": "SuperReel - Multi-Account Facebook Manager & Social Media Automation Desktop Application",
   "main": "./out/main/index.js",
   "author": {
