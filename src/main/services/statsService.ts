@@ -30,6 +30,15 @@ export async function getDashboardStats() {
 
   const scheduledFailed = await db.publishJob.count({ where: { scheduledAt: { not: null }, status: 'Failed' } })
 
+  const [needsVerification, manualAction, awaitingApproval, taskProblems, activeTasks] = await Promise.all([
+    db.publishJob.count({ where: { status: 'Needs Verification' } }),
+    db.publishJob.count({ where: { status: 'Requires Manual Action' } }),
+    db.automationTask.count({ where: { status: 'pending_approval' } }),
+    db.automationTask.count({ where: { status: 'failed' } }),
+    db.automationTask.count({ where: { status: 'active' } })
+  ])
+  const failedJobs = await db.publishJob.count({ where: { status: 'Failed' } })
+
   const recentHistory = await db.publishingHistory.findMany({
     orderBy: { publishedAt: 'desc' },
     take: 8,
@@ -50,7 +59,18 @@ export async function getDashboardStats() {
     }
   })
 
+  const attention = await db.publishJob.findMany({
+    where: { status: { in: ['Failed', 'Needs Verification', 'Requires Manual Action'] } },
+    orderBy: { updatedAt: 'desc' },
+    take: 6,
+    select: {
+      id: true, status: true, contentType: true, caption: true, createdBy: true, scheduledAt: true, updatedAt: true,
+      items: { select: { id: true, status: true, errorMessage: true, postUrl: true, page: { select: { pageName: true } } } }
+    }
+  })
+
   return {
+    attention,
     totals: {
       accounts,
       pages,
@@ -62,7 +82,13 @@ export async function getDashboardStats() {
       published,
       failed,
       upcoming,
-      scheduledFailed
+      scheduledFailed,
+      failedJobs,
+      needsVerification,
+      manualAction,
+      awaitingApproval,
+      taskProblems,
+      activeTasks
     },
     recentHistory,
     upcomingPosts: upcomingJobs

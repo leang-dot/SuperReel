@@ -40,6 +40,10 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname.replace(/^\/v\d+\.\d+/, '')
 
   if (p === '/oauth/access_token') {
+    if (url.searchParams.get('grant_type') === 'client_credentials') {
+      if (url.searchParams.get('client_secret') === 'wrong_secret') return json(res, err('Error validating client secret.', 1), 400)
+      return json(res, { access_token: 'mock_app_token', token_type: 'bearer' })
+    }
     if (url.searchParams.get('grant_type') === 'fb_exchange_token') {
       const shortToken = url.searchParams.get('fb_exchange_token') || ''
       const userId = tokenUsers.get(shortToken) || allocateUserId()
@@ -98,11 +102,31 @@ const server = http.createServer(async (req, res) => {
       if (body.description) rec.description = body.description
       if ((rec.description || '').includes('[FAIL_UPLOAD]')) return json(res, err('Mock upload failure', 1363008), 500)
       if ((rec.description || '').includes('[FAIL_FINISH]')) return json(res, err('Mock finish failure', 2), 500)
+      rec.finishes = (rec.finishes || 0) + 1
+      if (rec.description.includes('[RATE_LIMIT]')) return json(res, err('Application request limit reached', 4), 400)
       rec.published = true
       rec.postId = `post_${videoId}`
+      // The post is made, but the answer never arrives.
+      if (rec.description.includes('[DROP_RESPONSE]')) return req.socket.destroy()
+      if (rec.description.includes('[SLOW]')) await new Promise((r) => setTimeout(r, 6000))
       return json(res, { success: true, post_id: rec.postId })
     }
     return json(res, err('Unsupported upload_phase', 100), 400)
+  }
+
+  // Reel status: GET /{video-id}?fields=status
+  const statusId = p.slice(1)
+  if (req.method === 'GET' && state.reels.has(statusId)) {
+    const rec = state.reels.get(statusId)
+    const text = rec.description || ''
+    const processing = text.includes('[STAYS_PROCESSING]') && !state.processingDone
+    const failed = text.includes('[PROCESSING_ERROR]')
+    return json(res, { id: statusId, status: {
+      video_status: failed ? 'error' : processing ? 'processing' : 'ready',
+      uploading_phase: { status: 'complete' },
+      processing_phase: failed ? { status: 'error', error: { message: 'Mock: the video format is not supported' } } : { status: processing ? 'in_progress' : 'complete' },
+      publishing_phase: failed || processing ? { status: 'not_started' } : { status: 'complete', publish_status: 'published' }
+    } })
   }
 
   // Rupload endpoint
@@ -131,7 +155,8 @@ const server = http.createServer(async (req, res) => {
     if (text.includes('[INVALID_MEDIA]')) return json(res, err('Invalid image format', 324), 400)
     const id = `mock_photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
     const published = !text.includes('name="published"\r\n\r\nfalse') && !text.includes('published=false')
-    state.photos.push({ id, pageId, published })
+    state.photos.push({ id, pageId, published, text: text.match(/\[QA:[^\]]+\]/)?.[0] })
+    if (text.includes('[DROP_RESPONSE]')) return req.socket.destroy()
     return json(res, { id, post_id: published ? `post_${id}` : undefined })
   }
 
@@ -178,7 +203,8 @@ const server = http.createServer(async (req, res) => {
     return json(res, { data: [{ name: metric, period, values, title: metric, description: 'Mock ' + metric, id: pageId + '/insights/' + metric + '/' + period }], paging: { previous: null, next: null } })
   }
 
-  if (p === '/__state') return json(res, state)
+  if (p === '/__state') return json(res, { ...state, reelList: [...state.reels.entries()].map(([id, r]) => ({ id, ...r })) })
+  if (p === '/__finish-processing') { state.processingDone = true; return json(res, { ok: true }) }
 
   return json(res, err('Not found', 404), 404)
 })

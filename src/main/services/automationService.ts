@@ -3,11 +3,11 @@ import crypto from 'crypto'
 import { getDb } from '../db'
 import { logAudit } from './auditService'
 import { DEFAULT_SCHEDULE_TIMEZONE } from './publishService'
-import {
-  createNotification,
-  deleteNotificationsForTask,
-  type AutomationNotificationType
-} from './notificationService'
+import { createNotification, deleteNotificationsForTask } from './notificationService'
+import { afterRun, nextRunAfter } from './automationSchedule'
+import { endOfFilterDay, parseZonedTime, startOfFilterDay } from './dateTime'
+
+const OPEN_RUN = ['pending', 'running', 'pending_approval', 'approved']
 
 export const AUTOMATION_STATUSES = ['active', 'paused', 'pending_approval', 'completed', 'failed', 'stopped'] as const
 export const AUTOMATION_CONTENT_TYPES = ['reel', 'picture', 'story'] as const
@@ -61,22 +61,7 @@ function parseAutomationTime(value: unknown, timezone?: string | null): Date | n
     if (Number.isNaN(value.getTime())) throw err('Invalid date/time.')
     return value
   }
-  const raw = String(value).trim()
-  let date: Date
-  const naive = raw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/)
-  if (naive) {
-    const [, y, mo, d, h, mi, s] = naive
-    const want = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s || '0'))
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit'
-    })
-    const parts = Object.fromEntries(fmt.formatToParts(new Date(want)).filter((p) => p.type !== 'literal').map((p) => [p.type, p.value])) as any
-    const asTz = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second))
-    date = new Date(want + (want - asTz))
-  } else {
-    date = new Date(raw)
-  }
+  const date = parseZonedTime(String(value).trim(), tz)
   if (Number.isNaN(date.getTime())) throw err('Invalid date/time.')
   return date
 }
@@ -133,6 +118,11 @@ function configHash(cfg: any): string {
     retryDelayMinutes: cfg.retryDelayMinutes,
     requiresApproval: cfg.requiresApproval
   })).digest('hex')
+}
+
+function sameMinute(a: Date | null, b: Date | null | undefined): boolean {
+  if (!a || !b) return !a && !b
+  return Math.floor(a.getTime() / 60_000) === Math.floor(b.getTime() / 60_000)
 }
 
 async function normalizeConfig(input: any, existing?: any, options?: { allowPastSchedule?: boolean }) {
@@ -207,21 +197,24 @@ async function normalizeConfig(input: any, existing?: any, options?: { allowPast
     : null
   if (intervalMinutes !== null && (intervalMinutes < 1 || intervalMinutes > 10080)) throw err('Custom interval must be between 1 and 10080 minutes.')
 
-  const scheduleChanged = Boolean(input) && [
-    'scheduledAt', 'startAt', 'scheduleType', 'recurrence', 'intervalMinutes', 'timezone'
-  ].some((k) => Object.prototype.hasOwnProperty.call(input, k))
-
   const scheduledAt = scheduleType === 'one_time'
     ? parseAutomationTime(pick(input, 'scheduledAt', existing, null), timezone)
-    : (scheduleChanged ? null : (existing?.scheduledAt || null))
-  if (scheduleType === 'one_time' && !scheduledAt) throw err('A date and time are required for one-time tasks.')
-  if (scheduledAt && !options?.allowPastSchedule && scheduledAt.getTime() < Date.now() - 30_000) throw err('Scheduled time must be in the future.')
-
+    : null
   const startAt = scheduleType === 'recurring'
     ? parseAutomationTime(pick(input, 'startAt', existing, null), timezone)
-    : (scheduleChanged ? null : (existing?.startAt || null))
+    : null
+  // The form always sends every field, so compare values. An unchanged past time is fine to save again.
+  const scheduleChanged = !existing || scheduleType !== existing.scheduleType ||
+    (scheduleType === 'one_time' ? !sameMinute(scheduledAt, existing.scheduledAt) : !sameMinute(startAt, existing.startAt)) ||
+    (scheduleType === 'recurring' && (recurrence !== existing.recurrence || (intervalMinutes || null) !== (existing.intervalMinutes || null)))
+  const checkPast = scheduleChanged && !options?.allowPastSchedule
+
+  if (scheduleType === 'one_time' && !scheduledAt) throw err('A date and time are required for one-time tasks.')
+  if (scheduledAt && checkPast && scheduledAt.getTime() < Date.now() - 30_000) throw err('Scheduled time must be in the future.')
+
   if (scheduleType === 'recurring' && !startAt) throw err('A start date and time are required for recurring tasks.')
-  if (startAt && !options?.allowPastSchedule && startAt.getTime() < Date.now() - 30_000) throw err('Start time must be in the future or now.')
+  // Changing only how often a running task repeats keeps its original start time.
+  if (startAt && checkPast && !sameMinute(startAt, existing?.startAt) && startAt.getTime() < Date.now() - 30_000) throw err('Start time must be in the future or now.')
 
   const endAt = parseAutomationTime(pick(input, 'endAt', existing, null), timezone)
   if (endAt && startAt && endAt.getTime() <= startAt.getTime()) throw err('End date must be after the start date.')
@@ -241,9 +234,14 @@ async function normalizeConfig(input: any, existing?: any, options?: { allowPast
   const enabled = asBoolean(pick(input, 'enabled', existing, true), true)
   const caption = asOptionalString(pick(input, 'caption', existing, ''))
   const hashtags = asOptionalString(pick(input, 'hashtags', existing, ''))
-  const nextRunAt = scheduleChanged || !existing
-    ? (scheduleType === 'one_time' ? scheduledAt : startAt)
-    : (existing.nextRunAt || null)
+  const now = new Date()
+  const nextRunAt = !scheduleChanged
+    ? (existing.nextRunAt || null)
+    : scheduleType === 'one_time'
+      ? scheduledAt
+      : existing && startAt! < now
+        ? nextRunAfter({ scheduleType, recurrence, intervalMinutes, timezone, startAt }, now)
+        : startAt
 
   const cfg: any = {
     name,
@@ -271,6 +269,7 @@ async function normalizeConfig(input: any, existing?: any, options?: { allowPast
     requiresApproval,
     enabled,
     nextRunAt,
+    scheduleChanged,
     selectedMediaCount: selectedMedia.length
   }
   cfg.dedupeKey = configHash(cfg)
@@ -283,7 +282,20 @@ const taskInclude = {
     include: { page: { select: { id: true, pageId: true, pageName: true, connectionStatus: true } } },
     orderBy: { sortOrder: 'asc' as const }
   },
-  executions: { orderBy: { createdAt: 'desc' as const }, take: 20 },
+  executions: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 20,
+    include: {
+      // What the user is asked to approve.
+      publishJob: {
+        select: {
+          id: true, status: true, contentType: true, caption: true, hashtags: true,
+          media: { orderBy: { sortOrder: 'asc' as const }, select: { media: { select: { id: true, filename: true, mediaType: true } } } },
+          items: { select: { id: true, status: true, page: { select: { id: true, pageName: true } } } }
+        }
+      }
+    }
+  },
   notifications: { orderBy: { createdAt: 'desc' as const }, take: 10 },
   _count: { select: { executions: true, pages: true } }
 } as const
@@ -365,13 +377,23 @@ export async function updateAutomationTask(id: string, input: any) {
   const existing = await db.automationTask.findUnique({ where: { id }, include: { pages: true } })
   if (!existing) throw err('Automation task not found.', 404)
   if (existing.lockedAt) throw err('Cannot edit this task while it is running. Pause or wait for the current run to finish.')
+  const open = await db.automationTaskExecution.findFirst({ where: { taskId: id, status: { in: OPEN_RUN } } })
+  if (open) {
+    throw err(open.status === 'pending_approval'
+      ? 'A run is waiting for your approval. Approve or reject it before you edit this task.'
+      : 'A run is being published right now. Pause the task or wait for it to finish before you edit.')
+  }
   const cfg = await normalizeConfig(input, existing)
-  const status = cfg.enabled
-    ? (existing.status === 'pending_approval' ? 'pending_approval' : 'active')
-    : 'paused'
+  const finished = ['completed', 'failed', 'stopped'].includes(existing.status)
+  let status = cfg.enabled ? 'active' : 'paused'
+  if (finished && !cfg.enabled && !cfg.scheduleChanged) status = existing.status // A caption edit must not revive or relabel it.
+  if (status === 'active' && !cfg.nextRunAt) {
+    cfg.nextRunAt = afterRun({ ...cfg, executedCount: existing.executedCount }, new Date()).nextRunAt || new Date()
+  }
 
-  await db.automationTaskPage.deleteMany({ where: { taskId: id } })
-  await db.automationTask.update({
+  await db.$transaction([
+  db.automationTaskPage.deleteMany({ where: { taskId: id } }),
+  db.automationTask.update({
     where: { id },
     data: {
       name: cfg.name,
@@ -404,6 +426,7 @@ export async function updateAutomationTask(id: string, input: any) {
       pages: { create: cfg.pageIds.map((pageId: string, idx: number) => ({ pageId, sortOrder: idx })) }
     }
   })
+  ])
   await logAudit({ accountId: cfg.accountId, action: 'automation.task_updated', message: `Updated automation task ${cfg.name}`, metadata: { taskId: id } })
   return getAutomationTask(id)
 }
@@ -413,42 +436,72 @@ export async function deleteAutomationTask(id: string) {
   const task = await db.automationTask.findUnique({ where: { id }, select: { id: true, name: true, accountId: true, lockedAt: true } })
   if (!task) throw err('Automation task not found.', 404)
   if (task.lockedAt) throw err('Cannot delete this task while it is running.')
+  await db.automationTask.update({ where: { id }, data: { status: 'stopped', enabled: false, nextRunAt: null } })
+  if (await cancelQueuedRuns(id, 'The automation task was deleted.')) throw err('A run is being published right now. Wait for it to finish, then delete the task.')
   await deleteNotificationsForTask(id)
   await db.automationTask.delete({ where: { id } })
   await logAudit({ accountId: task.accountId || undefined, action: 'automation.task_deleted', message: `Deleted automation task ${task.name}`, metadata: { taskId: id } })
   return { id }
 }
 
-async function transitionTask(id: string, action: 'start' | 'pause' | 'resume' | 'stop', note?: AutomationNotificationType) {
+/**
+ * Withdraws runs that have not reached Facebook yet. Returns true when a run is
+ * already being sent; that one finishes and records its real result.
+ */
+export async function cancelQueuedRuns(taskId: string, reason: string, options?: { keepApprovals?: boolean }): Promise<boolean> {
   const db = getDb()
-  const task = await db.automationTask.findUnique({ where: { id } })
+  const runs = await db.automationTaskExecution.findMany({
+    where: { taskId, status: { in: options?.keepApprovals ? ['pending', 'running', 'approved'] : OPEN_RUN } },
+    select: { id: true, publishJobId: true }
+  })
+  let stillPublishing = false
+  for (const run of runs) {
+    if (run.publishJobId) {
+      // Conditional: the scheduler may be starting this very job.
+      const cancelled = await db.publishJob.updateMany({
+        where: { id: run.publishJobId, status: { in: ['Draft', 'Ready', 'Scheduled', 'Cancelled'] } },
+        data: { status: 'Cancelled', lockedAt: null, completedAt: new Date(), lastError: reason }
+      })
+      if (cancelled.count !== 1) { stillPublishing = true; continue }
+      await db.publishJobItem.updateMany({ where: { jobId: run.publishJobId, status: { in: ['Draft', 'Ready', 'Scheduled', 'Failed'] } }, data: { status: 'Cancelled', errorMessage: reason } })
+    }
+    await db.automationTaskExecution.update({ where: { id: run.id }, data: { status: 'cancelled', error: reason, completedAt: new Date() } })
+  }
+  return stillPublishing
+}
+
+async function transitionTask(id: string, action: 'start' | 'pause' | 'resume' | 'stop') {
+  const db = getDb()
+  const task = await db.automationTask.findUnique({ where: { id }, include: { executions: { where: { status: { in: OPEN_RUN } } } } })
   if (!task) throw err('Automation task not found.', 404)
-  const now = new Date()
 
   if (action === 'start' || action === 'resume') {
     if (task.lockedAt) throw err('Cannot start or resume while this task is running.')
-    const nextRunAt = task.nextRunAt && task.nextRunAt.getTime() > Date.now() ? task.nextRunAt : now
-    await db.automationTask.update({ where: { id }, data: { status: 'active', enabled: true, lockedAt: null, nextRunAt, lastError: null } })
+    const waiting = task.executions.some((x) => x.status === 'pending_approval')
+    const nextRunAt = task.executions.length
+      ? null // The current run sets the next one when it finishes.
+      : task.nextRunAt && task.nextRunAt.getTime() > Date.now() ? task.nextRunAt : new Date()
+    await db.automationTask.update({ where: { id }, data: { status: waiting ? 'pending_approval' : 'active', enabled: true, nextRunAt, lastError: null } })
   } else if (action === 'pause') {
+    // Status first, so nothing new is queued while we withdraw what is waiting.
     await db.automationTask.update({ where: { id }, data: { status: 'paused', enabled: false, lockedAt: null } })
+    await cancelQueuedRuns(id, 'Task paused by user before this run was sent.', { keepApprovals: true })
     await createNotification({
       type: 'task_paused',
       title: 'Automation task paused',
       message: `${task.name} was paused. It will not run until resumed.`,
-      dedupeKey: `task_paused:${task.id}`,
+      dedupeKey: `task_paused:${task.id}:${Date.now()}`,
       taskId: task.id
     })
   } else {
-    await db.automationTaskExecution.updateMany({
-      where: { taskId: id, status: { in: ['pending', 'running', 'pending_approval', 'approved'] } },
-      data: { status: 'cancelled', error: note || 'Task stopped by user.', completedAt: now }
-    })
-    await db.automationTask.update({ where: { id }, data: { status: 'stopped', enabled: false, nextRunAt: null, lockedAt: null, lastError: note || 'Task stopped by user.' } })
+    const reason = 'Task stopped by user.'
+    await db.automationTask.update({ where: { id }, data: { status: 'stopped', enabled: false, nextRunAt: null, lockedAt: null, lastError: reason } })
+    await cancelQueuedRuns(id, reason)
     await createNotification({
       type: 'task_stopped',
       title: 'Automation task stopped',
       message: `${task.name} was stopped by the user.`,
-      dedupeKey: `task_stopped:${task.id}`,
+      dedupeKey: `task_stopped:${task.id}:${Date.now()}`,
       taskId: id
     })
   }
@@ -468,6 +521,7 @@ export async function approveAutomationExecution(taskId: string, executionId: st
   const execution = await db.automationTaskExecution.findFirst({ where: { id: executionId, taskId } })
   if (!execution) throw err('Approval request not found.', 404)
   if (execution.status !== 'pending_approval') throw err(`Execution is ${execution.status}, not pending approval.`)
+  if (task.status === 'paused' || task.status === 'stopped') throw err('Resume this task before you approve its run.')
   if (!execution.publishJobId) throw err('Approval request has no prepared publishing job.')
 
   const job = await db.publishJob.findUnique({ where: { id: execution.publishJobId }, include: { media: true, items: true } })
@@ -482,31 +536,34 @@ export async function approveAutomationExecution(taskId: string, executionId: st
   if (account.tokenExpiresAt && account.tokenExpiresAt.getTime() < Date.now()) throw err('Account token has expired. Reconnect before approving.')
 
   const now = new Date()
-  await db.publishJob.update({
+  await db.$transaction(async (tx) => {
+  const approved = await tx.automationTaskExecution.updateMany({
+    where: { id: execution.id, status: 'pending_approval' },
+    data: {
+      status: 'approved',
+      approvalStatus: 'approved',
+      approvedBy: 'user',
+      approvedAt: now,
+      ...(note ? { result: JSON.stringify({ approvalNote: asString(note) }) } : {})
+    }
+  })
+  if (approved.count !== 1) throw err('This run was already decided. Refresh to see its status.', 409)
+  await tx.publishJob.update({
     where: { id: job.id },
     data: {
       status: 'Scheduled',
       scheduledAt: now,
       lockedAt: null,
       completedAt: null,
-      lastError: note ? asOptionalString(note) : null,
+      lastError: null,
       lastSchedulerError: null,
       scheduledBy: 'automation',
       createdBy: 'automation'
     }
   })
-  await db.publishJobItem.updateMany({ where: { jobId: job.id, status: { in: ['Draft', 'Ready', 'Requires Manual Action'] } }, data: { status: 'Scheduled', errorMessage: null } })
-  await db.automationTaskExecution.update({
-    where: { id: execution.id },
-    data: {
-      status: 'approved',
-      approvalStatus: 'approved',
-      approvedBy: 'user',
-      approvedAt: now,
-      result: note ? JSON.stringify({ approvalNote: asString(note) }) : null
-    }
+  await tx.publishJobItem.updateMany({ where: { jobId: job.id, status: { in: ['Draft', 'Ready', 'Requires Manual Action'] } }, data: { status: 'Scheduled', errorMessage: null } })
+  await tx.automationTask.update({ where: { id: taskId }, data: { status: 'active', nextRunAt: null, lockedAt: null, lastError: null } })
   })
-  await db.automationTask.update({ where: { id: taskId }, data: { status: 'active', lockedAt: null, lastError: null } })
   await logAudit({ accountId: task.accountId || undefined, action: 'automation.execution_approved', message: `Approved automation execution ${execution.id}`, metadata: { taskId, executionId, publishJobId: job.id } })
   return getAutomationTask(taskId)
 }
@@ -538,8 +595,10 @@ export async function rejectAutomationExecution(taskId: string, executionId: str
   await db.automationTask.update({
     where: { id: taskId },
     data: {
-      status: task.scheduleType === 'recurring' ? 'active' : 'paused',
-      enabled: task.scheduleType === 'recurring',
+      // Without a next run time a recurring task would silently never run again.
+      ...(task.scheduleType === 'recurring' && task.status !== 'paused'
+        ? afterRun(task, new Date())
+        : { status: 'paused', enabled: false }),
       lockedAt: null,
       lastError: message
     }
@@ -565,8 +624,8 @@ export async function listAutomationExecutions(filters?: { taskId?: string; page
   if (filters?.accountId && filters.accountId !== 'all') where.accountId = filters.accountId
   if (filters?.from || filters?.to) {
     where.scheduledFor = {}
-    if (filters.from) where.scheduledFor.gte = new Date(filters.from)
-    if (filters.to) { const d = new Date(filters.to); d.setHours(23, 59, 59, 999); where.scheduledFor.lte = d }
+    if (filters.from) where.scheduledFor.gte = startOfFilterDay(filters.from)
+    if (filters.to) where.scheduledFor.lte = endOfFilterDay(filters.to)
   }
   if (filters?.q) {
     const q = asString(filters.q)
@@ -583,7 +642,12 @@ export async function listAutomationExecutions(filters?: { taskId?: string; page
     orderBy: [{ scheduledFor: 'desc' }, { createdAt: 'desc' }],
     include: {
       task: { select: { id: true, name: true, contentType: true, status: true } },
-      publishJob: { select: { id: true, status: true, caption: true, scheduledAt: true, lastError: true } }
+      publishJob: {
+        select: {
+          id: true, status: true, caption: true, scheduledAt: true, lastError: true,
+          items: { select: { id: true, status: true, errorMessage: true, postUrl: true, page: { select: { pageName: true } } } }
+        }
+      }
     },
     take: 300
   })
@@ -595,7 +659,7 @@ export async function getAutomationExecution(id: string) {
     where: { id },
     include: {
       task: { select: { id: true, name: true, contentType: true, status: true } },
-      publishJob: { include: { items: { include: { page: true } }, media: { include: { media: true } } } }
+      publishJob: { include: { items: { include: { page: { select: { id: true, pageId: true, pageName: true } } } }, media: { include: { media: true } } } }
     }
   })
   if (!execution) throw err('Execution not found.', 404)

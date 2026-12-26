@@ -23,8 +23,11 @@ import type { LayoutContext } from '@/components/layout/AppLayout'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/field'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/EmptyState'
+import { Notice } from '@/components/ui/notice'
+import { useLatest } from '@/hooks/useLatest'
 import { cn, formatBytes, statusTone } from '@/lib/utils'
 
 type UploadItem = { name: string; mimeType: string; data: string }
@@ -77,6 +80,8 @@ export default function MediaLibraryPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const latest = useLatest()
   const [notice, setNotice] = useState<string | null>(null)
   const [newFolderName, setNewFolderName] = useState('')
   const [renamingFolderId, setRenamingFolderId] = useState('')
@@ -102,29 +107,29 @@ export default function MediaLibraryPage() {
   const selectedFolder = folders.find((f) => f.id === selectedFolderId) || null
 
   async function load(folderId = selectedFolderId) {
+    const isLatest = latest()
     setLoading(true)
-    setError(null)
     setRefreshing(true)
     try {
       const [f, m] = await Promise.all([
         api.folders(),
         api.mediaFiles({ folderId: folderId || undefined, type, q: q || undefined })
       ])
+      if (!isLatest()) return
+      setLoadError(null)
       setFolders(f)
       setFiles(m)
       setSelectedIds((prev) => prev.filter((id) => m.some((item) => item.id === id)))
       setPreviewId((prev) => (prev && m.some((item) => item.id === prev) ? prev : ''))
       setBatchFolderId((prev) => prev || f.find((item) => item.id !== folderId)?.id || '')
     } catch (e: any) {
-      setError(e.message || 'Failed to load media')
+      if (isLatest()) setLoadError(e.message || 'Failed to load media')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (isLatest()) { setLoading(false); setRefreshing(false) }
     }
   }
 
-  useEffect(() => { load() }, [refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { load(selectedFolderId || undefined) }, [selectedFolderId, type]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load() }, [refreshKey, selectedFolderId, type]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selectedFile) return
@@ -253,7 +258,7 @@ export default function MediaLibraryPage() {
 
   async function removeSelectedFile() {
     if (!selectedFile) return
-    if (!confirm(`Delete media record "${selectedFile.filename}"?`)) return
+    if (!confirm(deleteFromDisk ? `Delete "${selectedFile.filename}" from SuperReel and from your disk? You cannot undo it.` : `Remove "${selectedFile.filename}" from SuperReel? The file stays on your disk.`)) return
     await withBusy(`delete-${selectedFile.id}`, async () => {
       await api.deleteMediaFile(selectedFile.id, deleteFromDisk)
       setPreviewId('')
@@ -267,23 +272,23 @@ export default function MediaLibraryPage() {
     <div className="space-y-6">
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
-          <h2 className="page-title">Media Library</h2>
+          <h1 className="page-title">Media Library</h1>
           <p className="page-subtitle">
             Import, preview, organize, and batch-manage local videos and images. Publishing is never performed from this screen.
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
           <Button variant="outline" onClick={() => load()} disabled={loading}>
-            <RefreshCw className={cn('h-4 w-4 mr-2', loading && 'animate-spin')} />Refresh
+            <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />Refresh
           </Button>
           <Button variant="outline" onClick={pickAndScan} disabled={busy === 'scan'}>
-            <FolderSearch className="h-4 w-4 mr-2" />Scan folder
+            <FolderSearch className="h-4 w-4" />Scan folder
           </Button>
           <Button variant="outline" onClick={pickAndImport} disabled={busy === 'import'}>
-            <FolderOpen className="h-4 w-4 mr-2" />Import files
+            <FolderOpen className="h-4 w-4" />Import files
           </Button>
           <Button onClick={() => fileInputRef.current?.click()} disabled={busy === 'upload'}>
-            <Upload className="h-4 w-4 mr-2" />{busy === 'upload' ? 'Uploading...' : 'Upload files'}
+            <Upload className="h-4 w-4" />{busy === 'upload' ? 'Uploading...' : 'Upload files'}
           </Button>
           <input
             ref={fileInputRef}
@@ -300,8 +305,9 @@ export default function MediaLibraryPage() {
         </div>
       </div>
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{notice}</div>}
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {error && <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice(null)}>{notice}</Notice>}
 
       <div className="grid gap-6 xl:grid-cols-[300px_1fr]">
         <Card className="min-h-[420px]">
@@ -325,7 +331,7 @@ export default function MediaLibraryPage() {
               onClick={() => setSelectedFolderId('')}
               className={cn(
                 'w-full text-left rounded-md px-3 py-2 text-sm border',
-                selectedFolderId === '' ? 'bg-primary/10 border-primary/20 text-primary' : 'bg-background/30 hover:bg-accent border-transparent'
+                selectedFolderId === '' ? 'bg-primary/10 border-primary/20 text-info-text' : 'bg-background/30 hover:bg-accent border-transparent'
               )}
             >
               <div className="flex items-center gap-2">
@@ -376,7 +382,7 @@ export default function MediaLibraryPage() {
                           </button>
                           <button
                             title="Delete folder"
-                            className="p-1 text-muted-foreground hover:text-red-400"
+                            className="p-1 text-muted-foreground hover:text-danger-text"
                             onClick={() => removeFolder(f)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -407,19 +413,19 @@ export default function MediaLibraryPage() {
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && load()}
               />
-              <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={type} onChange={(e) => setType(e.target.value)}>
+              <Select className="w-auto" value={type} onChange={(e) => setType(e.target.value)}>
                 <option value="all">All types</option>
                 <option value="video">Videos</option>
                 <option value="image">Images</option>
-              </select>
-              <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={status} onChange={(e) => setStatus(e.target.value)}>
+              </Select>
+              <Select className="w-auto" value={status} onChange={(e) => setStatus(e.target.value)}>
                 <option value="all">All statuses</option>
                 <option value="ready">Ready</option>
                 <option value="draft">Draft</option>
                 <option value="scheduled">Scheduled</option>
                 <option value="published">Published</option>
                 <option value="failed">Failed</option>
-              </select>
+              </Select>
               <Button variant="outline" onClick={() => load()}>Search</Button>
             </div>
 
@@ -430,20 +436,20 @@ export default function MediaLibraryPage() {
                   <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>Clear selection</Button>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <select
-                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  <Select
+                    className="h-9 px-2 w-auto"
                     value={batchFolderId}
                     onChange={(e) => setBatchFolderId(e.target.value)}
                     data-testid="media-batch-folder"
                   >
                     <option value="">Move to folder...</option>
                     {folders.map((f) => <option key={f.id} value={f.id}>{f.folderName}</option>)}
-                  </select>
+                  </Select>
                   <Button size="sm" variant="outline" disabled={!batchFolderId} onClick={() => runBatch({ ids: selectedIds, action: 'move', folderId: batchFolderId }, 'Moved')}>
-                    <Move className="h-3.5 w-3.5 mr-1" />Move
+                    <Move className="h-3.5 w-3.5" />Move
                   </Button>
-                  <select
-                    className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  <Select
+                    className="h-9 px-2 w-auto"
                     value={batchStatus}
                     onChange={(e) => setBatchStatus(e.target.value)}
                     data-testid="media-batch-status"
@@ -453,7 +459,7 @@ export default function MediaLibraryPage() {
                     <option value="scheduled">Scheduled</option>
                     <option value="published">Published</option>
                     <option value="failed">Failed</option>
-                  </select>
+                  </Select>
                   <Button size="sm" variant="outline" onClick={() => runBatch({ ids: selectedIds, action: 'status', publishingStatus: batchStatus }, 'Updated status')}>
                     Apply status
                   </Button>
@@ -464,17 +470,17 @@ export default function MediaLibraryPage() {
                     onChange={(e) => setBatchTags(e.target.value)}
                   />
                   <Button size="sm" variant="outline" onClick={() => runBatch({ ids: selectedIds, action: 'tags', tags: batchTags }, 'Updated tags')}>
-                    <Tag className="h-3.5 w-3.5 mr-1" />Apply tags
+                    <Tag className="h-3.5 w-3.5" />Apply tags
                   </Button>
                   <Button
                     size="sm"
                     variant="destructive"
                     onClick={() => {
-                      if (!confirm(`Delete ${selectedIds.length} media record(s)?`)) return
+                      if (!confirm(batchDeleteFromDisk ? `Delete ${selectedIds.length} file(s) from SuperReel and from your disk? You cannot undo it.` : `Remove ${selectedIds.length} file(s) from SuperReel? They stay on your disk.`)) return
                       void runBatch({ ids: selectedIds, action: 'delete', deleteFromDisk: batchDeleteFromDisk }, 'Deleted')
                     }}
                   >
-                    <Trash2 className="h-3.5 w-3.5 mr-1" />Delete selected
+                    <Trash2 className="h-3.5 w-3.5" />Delete selected
                   </Button>
                 </div>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -504,7 +510,7 @@ export default function MediaLibraryPage() {
                 <EmptyState
                   title="No media indexed"
                   description="Scan a folder, import files, or drop files above. Everything stays local until you choose a publishing workflow."
-                  action={<Button onClick={() => fileInputRef.current?.click()}><Upload className="h-4 w-4 mr-2" />Upload files</Button>}
+                  action={<Button onClick={() => fileInputRef.current?.click()}><Upload className="h-4 w-4" />Upload files</Button>}
                 />
               </div>
             )}
@@ -580,8 +586,8 @@ export default function MediaLibraryPage() {
                         value={edit.filename}
                         onChange={(e) => setEdit({ ...edit, filename: e.target.value })}
                       />
-                      <select
-                        className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                      <Select
+                        className="w-auto"
                         value={edit.publishingStatus}
                         onChange={(e) => setEdit({ ...edit, publishingStatus: e.target.value })}
                         data-testid="media-edit-status"
@@ -591,7 +597,7 @@ export default function MediaLibraryPage() {
                         <option value="scheduled">Scheduled</option>
                         <option value="published">Published</option>
                         <option value="failed">Failed</option>
-                      </select>
+                      </Select>
                     </div>
                     <Input
                       placeholder="Description"
@@ -605,10 +611,10 @@ export default function MediaLibraryPage() {
                     />
                     <div className="flex flex-wrap items-center gap-2">
                       <Button onClick={saveEdit} disabled={busy === `edit-${selectedFile.id}`}>
-                        <Check className="h-4 w-4 mr-2" />Save changes
+                        <Check className="h-4 w-4" />Save changes
                       </Button>
                       <Button variant="destructive" onClick={removeSelectedFile} disabled={busy === `delete-${selectedFile.id}`}>
-                        <Trash2 className="h-4 w-4 mr-2" />Delete record
+                        <Trash2 className="h-4 w-4" />Delete record
                       </Button>
                       <label className="flex items-center gap-2 text-xs text-muted-foreground">
                         <input type="checkbox" checked={deleteFromDisk} onChange={(e) => setDeleteFromDisk(e.target.checked)} />

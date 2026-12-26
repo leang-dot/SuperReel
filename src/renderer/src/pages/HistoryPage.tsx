@@ -1,155 +1,156 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ExternalLink, RefreshCw, RotateCcw, Search } from 'lucide-react'
+import { useOutletContext } from 'react-router-dom'
+import { ExternalLink, RotateCcw, Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import type { LayoutContext } from '@/components/layout/AppLayout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Notice, type NoticeTone } from '@/components/ui/notice'
+import { Select } from '@/components/ui/field'
 import { EmptyState } from '@/components/EmptyState'
-import { formatDateTime, statusTone } from '@/lib/utils'
+import { PageHeader } from '@/components/PageHeader'
+import { describeResult } from '@/components/publishing/PublishItems'
+import { useLatest } from '@/hooks/useLatest'
+import { formatDateTime, statusLabel, statusTone } from '@/lib/utils'
+
+const NO_FILTER = { q: '', status: 'all', contentType: 'all', accountId: 'all', pageId: 'all', from: '', to: '' }
 
 export default function HistoryPage() {
+  const { refreshKey, setRefreshing } = useOutletContext<LayoutContext>()
+  const latest = useLatest()
   const [items, setItems] = useState<any[]>([])
   const [accounts, setAccounts] = useState<any[]>([])
   const [pages, setPages] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [filters, setFilters] = useState({ q: '', status: 'all', contentType: 'all', accountId: 'all', pageId: 'all', from: '', to: '' })
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [message, setMessage] = useState<{ tone: NoticeTone; text: string } | null>(null)
+  const [filters, setFilters] = useState(NO_FILTER)
+  const [applied, setApplied] = useState(NO_FILTER)
 
   async function load() {
+    const isLatest = latest()
     setLoading(true)
-    setError(null)
+    setRefreshing(true)
     try {
       const params: any = {}
-      Object.entries(filters).forEach(([k, v]) => { if (v && v !== 'all') params[k] = v })
+      Object.entries(applied).forEach(([k, v]) => { if (v && v !== 'all') params[k] = v })
       const [rows, a, p] = await Promise.all([api.history(params), api.accounts(), api.pages()])
+      if (!isLatest()) return
       setItems(rows)
       setAccounts(a)
       setPages(p)
+      setLoadError(null)
     } catch (e: any) {
-      setError(e.message || 'Failed to load publishing history')
+      if (isLatest()) setLoadError(e.message || 'Failed to load publishing history')
     } finally {
-      setLoading(false)
+      if (isLatest()) { setLoading(false); setRefreshing(false) }
     }
   }
 
-  useEffect(() => { load() }, []) // eslint-disable-line
+  useEffect(() => { void load() }, [refreshKey, applied]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredPages = useMemo(() => filters.accountId === 'all' ? pages : pages.filter((p) => p.accountId === filters.accountId), [pages, filters.accountId])
+  const filtered = JSON.stringify(applied) !== JSON.stringify(NO_FILTER)
 
   async function retry(item: any) {
-    const jobId = item?.jobItem?.jobId
-    if (!jobId) return
-    if (!window.confirm('Retry failed publishing for this job? Only failed Page items will be retried and Meta will be called again.')) return
+    if (!window.confirm('Publish again to the Pages that failed in this job? Pages that already have the post are skipped.')) return
     setBusyId(item.id)
-    setError(null)
-    setNotice(null)
+    setMessage(null)
     try {
-      await api.retryPublishJob(jobId, true)
-      setNotice('Retry completed. History refreshed.')
-      await load()
+      setMessage(describeResult(await api.retryPublishJob(item.jobItem.jobId, true)))
     } catch (e: any) {
-      setError(e.message || 'Retry failed')
-    } finally {
-      setBusyId(null)
+      setMessage({ tone: 'danger', text: e.message || 'Retry failed' })
     }
+    await load()
+    setBusyId(null)
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h2 className="page-title">Publishing History</h2>
-          <p className="page-subtitle">Real publishing outcomes from the local database. Only confirmed Meta results are marked published.</p>
-        </div>
-        <Button variant="outline" onClick={load}><RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />Refresh</Button>
-      </div>
+      <PageHeader title="Publishing History" subtitle="Real publishing outcomes from the local database. Only confirmed Meta results are marked published." />
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{notice}</div>}
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {message && <Notice tone={message.tone} onDismiss={() => setMessage(null)}>{message.text}</Notice>}
 
       <Card>
-        <CardHeader>
-          <CardTitle>Filters</CardTitle>
-          <CardDescription>Search and filter by account, Page, type, status, and date range.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-3 xl:grid-cols-7">
-          <div className="xl:col-span-2 relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input className="pl-9" placeholder="Search caption, page, error, post id..." value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
-          </div>
-          <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={filters.status} onChange={(e)=>setFilters({ ...filters, status: e.target.value })}>
-            <option value="all">All statuses</option>
-            <option value="published">Published</option>
-            <option value="failed">Failed</option>
-            <option value="manual_completed">Manual completed</option>
-          </select>
-          <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={filters.contentType} onChange={(e)=>setFilters({ ...filters, contentType: e.target.value })}>
-            <option value="all">All types</option>
-            <option value="reel">Reel</option>
-            <option value="picture">Picture</option>
-            <option value="story">Story</option>
-          </select>
-          <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={filters.accountId} onChange={(e)=>setFilters({ ...filters, accountId: e.target.value, pageId: 'all' })}>
-            <option value="all">All accounts</option>
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
-          </select>
-          <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={filters.pageId} onChange={(e)=>setFilters({ ...filters, pageId: e.target.value })}>
-            <option value="all">All pages</option>
-            {filteredPages.map((p) => <option key={p.id} value={p.id}>{p.pageName}</option>)}
-          </select>
-          <div className="flex gap-2">
-            <Input type="date" value={filters.from} onChange={(e)=>setFilters({ ...filters, from: e.target.value })} />
-          </div>
-          <div className="flex gap-2">
-            <Input type="date" value={filters.to} onChange={(e)=>setFilters({ ...filters, to: e.target.value })} />
-          </div>
-          <div className="md:col-span-3 xl:col-span-7 flex gap-2">
-            <Button onClick={load}>Apply filters</Button>
-            <Button variant="outline" onClick={() => { setFilters({ q:'', status:'all', contentType:'all', accountId:'all', pageId:'all', from:'', to:'' }); setTimeout(load, 0) }}>Reset</Button>
-          </div>
+        <CardContent className="p-4">
+          <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); setApplied({ ...filters }) }}>
+            <div className="relative min-w-[260px] flex-1">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input className="pl-9" aria-label="Search history" placeholder="Search caption, page, error, post id..." value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
+            </div>
+            <Select className="w-auto" aria-label="Status" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+              <option value="all">All statuses</option>
+              <option value="published">Published</option>
+              <option value="failed">Failed</option>
+              <option value="manual_completed">Manual completed</option>
+            </Select>
+            <Select className="w-auto" aria-label="Type" value={filters.contentType} onChange={(e) => setFilters({ ...filters, contentType: e.target.value })}>
+              <option value="all">All types</option>
+              <option value="reel">Reel</option>
+              <option value="picture">Picture</option>
+              <option value="story">Story</option>
+            </Select>
+            <Select className="w-auto max-w-[200px]" aria-label="Account" value={filters.accountId} onChange={(e) => setFilters({ ...filters, accountId: e.target.value, pageId: 'all' })}>
+              <option value="all">All accounts</option>
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
+            </Select>
+            <Select className="w-auto max-w-[200px]" aria-label="Page" value={filters.pageId} onChange={(e) => setFilters({ ...filters, pageId: e.target.value })}>
+              <option value="all">All pages</option>
+              {filteredPages.map((p) => <option key={p.id} value={p.id}>{p.pageName}</option>)}
+            </Select>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">From <Input className="w-auto" type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => setFilters({ ...filters, from: e.target.value })} /></label>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">To <Input className="w-auto" type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => setFilters({ ...filters, to: e.target.value })} /></label>
+            <div className="flex gap-2">
+              <Button type="submit">Apply filters</Button>
+              <Button type="button" variant="outline" onClick={() => { setFilters(NO_FILTER); setApplied(NO_FILTER) }}>Reset</Button>
+            </div>
+          </form>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
           <CardTitle>History records</CardTitle>
-          <CardDescription>{items.length} record(s)</CardDescription>
+          <CardDescription>{loading && !items.length ? 'Loading...' : `${items.length} record${items.length === 1 ? '' : 's'}${filtered ? ' match the filters' : ''}`}</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          {items.length === 0 && !loading && <EmptyState title="No publishing history" description="No records match the current filters, or nothing has been published yet." />}
-          {items.map((item) => (
-            <div key={item.id} className="rounded-lg border bg-background/30 p-4">
-              <div className="flex items-start justify-between gap-4 flex-wrap">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p className="font-medium text-sm">{item.page?.pageName || 'Page'}</p>
-                    <Badge tone="muted">{item.page?.account?.accountName || 'Account'}</Badge>
-                    <Badge tone={statusTone(item.status)}>{item.status}</Badge>
-                    <Badge tone="muted">{item.contentType}</Badge>
+        <CardContent>
+          {items.length === 0 && !loading && (filtered
+            ? <EmptyState title="No matching records" description="Change or reset the filters to see more." />
+            : <EmptyState title="No publishing history" description="Nothing has been published yet. Results appear here for each Page." />)}
+          <div className="divide-y">
+            {items.map((item) => (
+              <div key={item.id} data-testid="history-item" className="flex flex-wrap items-start justify-between gap-4 py-4 first:pt-0 last:pb-0">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-medium">{item.page?.pageName || 'Page'}</p>
+                    <Badge tone={statusTone(item.status)}>{statusLabel(item.status)}</Badge>
                   </div>
-                  <p className="text-xs text-muted-foreground">{formatDateTime(item.publishedAt)} � {item.media?.filename || 'No media record'} � Source: {item.source}</p>
-                  {item.caption && <p className="text-sm text-muted-foreground whitespace-pre-wrap">{item.caption}</p>}
-                  {item.errorMessage && <p className="text-sm text-red-300 whitespace-pre-wrap">{item.errorMessage}</p>}
+                  <p className="text-xs text-muted-foreground">
+                    {[formatDateTime(item.publishedAt), item.contentType, item.page?.account?.accountName || 'Account', item.media?.filename || 'No media record', `source: ${item.source}`].join(' · ')}
+                  </p>
+                  {item.caption && <p className="max-w-[75ch] whitespace-pre-wrap text-sm">{item.caption}</p>}
+                  {item.errorMessage && <p className={`max-w-[75ch] whitespace-pre-wrap text-sm ${item.status === 'failed' ? 'text-danger-text' : 'text-muted-foreground'}`}>{item.errorMessage}</p>}
                   {item.postId && <p className="text-xs text-muted-foreground">Post ID: <span className="font-mono">{item.postId}</span></p>}
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex flex-wrap items-center gap-2">
                   {item.postUrl && item.status === 'published' && (
-                    <a href={item.postUrl} target="_blank" rel="noreferrer" className="inline-flex">
-                      <Button size="sm" variant="outline"><ExternalLink className="h-4 w-4 mr-2" />Open post</Button>
+                    <a href={item.postUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <ExternalLink className="h-4 w-4" aria-hidden />Open post
                     </a>
                   )}
-                  {item.status === 'failed' && item.jobItem?.jobId && (
-                    <Button size="sm" variant="outline" disabled={busyId === item.id} onClick={() => retry(item)}>
-                      <RotateCcw className={`h-4 w-4 mr-2 ${busyId === item.id ? 'animate-spin' : ''}`} />Retry
+                  {item.status === 'failed' && item.jobItem?.jobId && item.jobItem.status === 'Failed' && (
+                    <Button size="sm" variant="outline" disabled={!!busyId} onClick={() => retry(item)}>
+                      <RotateCcw className={`h-4 w-4 ${busyId === item.id ? 'animate-spin' : ''}`} />{busyId === item.id ? 'Retrying...' : 'Retry'}
                     </Button>
                   )}
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </CardContent>
       </Card>
     </div>

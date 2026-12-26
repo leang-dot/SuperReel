@@ -91,7 +91,6 @@ try {
   const dueJob = await api("/api/schedule", { method: "POST", body: JSON.stringify({ accountId: account.id, pageIds: [pageA.id], contentType: "picture", mediaIds: [image.id], caption: `P6 DUE ${nonce}`, scheduledAt: "2030-07-01T10:00", timezone: "Asia/Phnom_Penh", mode: "schedule" }) });
   created.jobIds.push(dueJob.id);
   await prisma.publishJob.update({ where: { id: dueJob.id }, data: { scheduledAt: new Date(Date.now() - 60_000) } });
-  await prisma.scheduledPost.updateMany({ where: { pageId: pageA.id, caption: `P6 DUE ${nonce}` }, data: { scheduledAt: new Date(Date.now() - 60_000), status: "pending" } });
   const tick = await api("/api/schedule/run-due", { method: "POST" });
   const dueAfter = await api(`/api/publishing/jobs/${dueJob.id}`);
   check("Due scheduled job is picked up by scheduler tick", (tick.processed || 0) >= 1 || dueAfter.status !== "Scheduled", `processed=${tick.processed} status=${dueAfter.status}`);
@@ -104,7 +103,6 @@ try {
   const failJob = await api("/api/schedule", { method: "POST", body: JSON.stringify({ accountId: account.id, pageIds: [failPage.id], contentType: "picture", mediaIds: [image.id], caption: `P6 FAIL ${nonce}`, scheduledAt: "2030-07-02T10:00", timezone: "Asia/Phnom_Penh", mode: "schedule" }) });
   created.jobIds.push(failJob.id);
   await prisma.publishJob.update({ where: { id: failJob.id }, data: { scheduledAt: new Date(Date.now() - 60_000) } });
-  await prisma.scheduledPost.updateMany({ where: { pageId: failPage.id, caption: `P6 FAIL ${nonce}` }, data: { scheduledAt: new Date(Date.now() - 60_000), status: "pending" } });
   await api("/api/schedule/run-due", { method: "POST" });
   const failAfter = await api(`/api/publishing/jobs/${failJob.id}`);
   check("Scheduled publishing failure is recorded honestly", failAfter.status === "Failed", `status=${failAfter.status}`);
@@ -118,12 +116,13 @@ try {
   const recovered = await api("/api/schedule/recover", { method: "POST" });
   const recAfter = await api(`/api/publishing/jobs/${recJob.id}`);
   check("Restart recovery endpoint reports recovered job", (recovered.recovered || 0) >= 1, JSON.stringify(recovered));
-  check("Interrupted scheduled job recovered to Scheduled", recAfter.status === "Scheduled", `status=${recAfter.status} err=${recAfter.lastSchedulerError||''}`);
+  // It may already be live on the Page, so it must not be sent again automatically.
+  check("Interrupted upload asks the user to check the Page", recAfter.status === "Needs Verification", `status=${recAfter.status} err=${recAfter.lastSchedulerError||''}`);
   check("Recovered job has no fake published result", !(recAfter.items||[]).some((i)=>i.status === "Published"), (recAfter.items||[]).map((i)=>i.status).join(','));
 
   // Calendar/list endpoint returns jobs
-  const listed = await api("/api/schedule?status=Scheduled&contentType=picture");
-  check("Schedule list endpoint returns scheduled jobs", Array.isArray(listed) && listed.some((j)=>j.id === recAfter.id), `count=${Array.isArray(listed)?listed.length:'na'}`);
+  const listed = await api("/api/schedule?status=Needs%20Verification&contentType=picture");
+  check("Schedule list endpoint filters by status", Array.isArray(listed) && listed.some((j)=>j.id === recAfter.id), `count=${Array.isArray(listed)?listed.length:'na'}`);
 
   // Story schedule remains manual
   const story = await api("/api/schedule", { method: "POST", body: JSON.stringify({ accountId: account.id, pageIds: [pageA.id], contentType: "story", mediaIds: [image.id], caption: `P6 STORY ${nonce}`, scheduledAt: "2030-09-01T10:00", timezone: "Asia/Phnom_Penh", mode: "schedule" }) });

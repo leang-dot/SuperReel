@@ -4,17 +4,19 @@ import { getDb } from '../db'
 import { logAudit } from './auditService'
 import { decryptSecret } from './cryptoService'
 import {
+  getReelState,
   getStoryPublishingCapability,
   MetaApiError,
   publishMultiPhotoFeed,
   publishPhotoToPage,
-  publishReelToPage
+  publishReelToPage,
+  type ReelState
 } from './metaService'
+import { endOfFilterDay, startOfFilterDay } from './dateTime'
 
 export type PublishContentType = 'reel' | 'picture' | 'story'
-export type PublishStatus = 'Draft' | 'Ready' | 'Uploading' | 'Published' | 'Failed' | 'Cancelled' | 'Requires Manual Action' | 'Manual Completed' | 'Scheduled'
+export type PublishStatus = 'Draft' | 'Ready' | 'Uploading' | 'Published' | 'Failed' | 'Cancelled' | 'Requires Manual Action' | 'Manual Completed' | 'Scheduled' | 'Needs Verification'
 
-const PUBLISH_STATUSES: PublishStatus[] = ['Draft', 'Ready', 'Uploading', 'Published', 'Failed', 'Cancelled', 'Requires Manual Action', 'Manual Completed', 'Scheduled']
 export const DEFAULT_SCHEDULE_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Phnom_Penh'
 
 function err(message: string, status = 400): Error & { status: number } {
@@ -23,7 +25,8 @@ function err(message: string, status = 400): Error & { status: number } {
   return e
 }
 
-function normalizeCaption(caption?: string | null, hashtags?: string | null): string {
+/** The text sent to Meta. Caption and hashtags are stored apart so both stay editable. */
+export function buildFinalCaption(caption?: string | null, hashtags?: string | null): string {
   const c = String(caption || '').trim()
   const h = String(hashtags || '')
     .split(/[\s,]+/)
@@ -50,7 +53,7 @@ function normalizeHashtags(value?: string | null): string | null {
   return uniq.length ? uniq.join(' ') : null
 }
 
-function computeDedupeKey(input: { accountId: string; contentType: string; pageIds: string[]; mediaIds: string[]; caption: string; scheduledAt?: string }) {
+export function computeDedupeKey(input: { accountId: string; contentType: string; pageIds: string[]; mediaIds: string[]; caption: string; scheduledAt?: string }) {
   const payload = JSON.stringify({
     accountId: input.accountId,
     contentType: input.contentType,
@@ -60,10 +63,6 @@ function computeDedupeKey(input: { accountId: string; contentType: string; pageI
     scheduledAt: input.scheduledAt || ''
   })
   return crypto.createHash('sha256').update(payload).digest('hex')
-}
-
-function assertStatus(value: string): asserts value is PublishStatus {
-  if (!PUBLISH_STATUSES.includes(value as PublishStatus)) throw err(`Invalid status: ${value}`)
 }
 
 function summarizeJobStatus(itemStatuses: string[]): PublishStatus {
@@ -80,6 +79,7 @@ function summarizeJobStatus(itemStatuses: string[]): PublishStatus {
   if (any('Uploading')) return 'Uploading'
   if (any('Scheduled')) return 'Scheduled'
   if (any('Ready') || any('Draft')) return any('Published') || any('Failed') || any('Requires Manual Action') ? 'Uploading' : (all('Ready') ? 'Ready' : 'Draft')
+  if (any('Needs Verification')) return 'Needs Verification'
   if (any('Published') && (any('Failed') || any('Requires Manual Action'))) return 'Failed'
   if (any('Manual Completed')) return 'Manual Completed'
   if (any('Failed')) return 'Failed'
@@ -167,6 +167,7 @@ function safeErrorMessage(e: unknown): string {
 
 function metaErrorCode(e: unknown): string | null {
   if (e instanceof MetaApiError) {
+    if (e.isRateLimited) return String(e.code)
     if (e.subcode) return String(e.subcode)
     if (e.code) return String(e.code)
   }
@@ -178,7 +179,7 @@ const jobInclude = {
   media: { include: { media: { select: { id: true, filename: true, originalName: true, mediaType: true, mimeType: true, filePath: true, fileSize: true } } }, orderBy: { sortOrder: 'asc' as const } },
   items: {
     include: {
-      page: { select: { id: true, pageId: true, pageName: true, profilePictureUrl: true, accountId: true, connectionStatus: true, encryptedPageToken: true } },
+      page: { select: { id: true, pageId: true, pageName: true, profilePictureUrl: true, accountId: true, connectionStatus: true } },
       history: { orderBy: { createdAt: 'desc' as const }, take: 5 }
     },
     orderBy: { createdAt: 'asc' as const }
@@ -194,8 +195,8 @@ export async function listPublishJobs(filters?: { status?: string; contentType?:
   if (filters?.pageId && filters.pageId !== 'all') where.items = { some: { pageId: filters.pageId } }
   if (filters?.from || filters?.to) {
     where.createdAt = {}
-    if (filters.from) where.createdAt.gte = new Date(filters.from)
-    if (filters.to) { const d = new Date(filters.to); d.setHours(23, 59, 59, 999); where.createdAt.lte = d }
+    if (filters.from) where.createdAt.gte = startOfFilterDay(filters.from)
+    if (filters.to) where.createdAt.lte = endOfFilterDay(filters.to)
   }
   if (filters?.q) {
     const q = filters.q
@@ -213,6 +214,19 @@ export async function listPublishJobs(filters?: { status?: string; contentType?:
 export async function getPublishJob(id: string) {
   const db = getDb()
   const job = await db.publishJob.findUnique({ where: { id }, include: jobInclude })
+  if (!job) throw err('Publish job not found', 404)
+  return job
+}
+
+/** Internal only: includes encrypted Page tokens, so never send the result to the renderer. */
+async function getJobWithTokens(id: string) {
+  const job = await getDb().publishJob.findUnique({
+    where: { id },
+    include: {
+      media: { include: { media: true }, orderBy: { sortOrder: 'asc' } },
+      items: { include: { page: true }, orderBy: { createdAt: 'asc' } }
+    }
+  })
   if (!job) throw err('Publish job not found', 404)
   return job
 }
@@ -237,15 +251,15 @@ export async function createPublishJob(input: {
   const media = await getMediaOrThrow(input.mediaIds || [])
   validateMediaForContentType(contentType, media)
 
-  const caption = normalizeCaption(input.caption, input.hashtags)
+  const caption = String(input.caption || '').trim()
   const hashtags = normalizeHashtags(input.hashtags)
   const timezone = (input.timezone || DEFAULT_SCHEDULE_TIMEZONE || 'Asia/Phnom_Penh').trim() || 'Asia/Phnom_Penh'
   try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date()) } catch { throw err('Invalid timezone.') }
   const scheduledAt = input.scheduledAt ? new Date(input.scheduledAt) : null
   if (scheduledAt && Number.isNaN(scheduledAt.getTime())) throw err('Invalid scheduled time.')
-  if (scheduledAt && scheduledAt.getTime() < Date.now() - 60_000) throw err('Scheduled time must be in the future.')
+  if (scheduledAt && input.mode !== 'draft' && scheduledAt.getTime() < Date.now() - 60_000) throw err('Scheduled time must be in the future.')
 
-  const dedupeKey = computeDedupeKey({ accountId: account.id, contentType, pageIds: pages.map((p) => p.id), mediaIds: media.map((m) => m.id), caption, scheduledAt: scheduledAt?.toISOString() || '' })
+  const dedupeKey = computeDedupeKey({ accountId: account.id, contentType, pageIds: pages.map((p) => p.id), mediaIds: media.map((m) => m.id), caption: buildFinalCaption(caption, hashtags), scheduledAt: scheduledAt?.toISOString() || '' })
   const recentDuplicate = await db.publishJob.findFirst({
     where: {
       dedupeKey,
@@ -307,174 +321,355 @@ async function refreshJobStatus(jobId: string) {
   const items = await db.publishJobItem.findMany({ where: { jobId }, select: { status: true } })
   const status = summarizeJobStatus(items.map((i) => i.status))
   const patch: any = { status }
-  if (status === 'Published' || status === 'Failed' || status === 'Cancelled' || status === 'Requires Manual Action' || status === 'Manual Completed') {
+  if (status === 'Published' || status === 'Failed' || status === 'Cancelled' || status === 'Requires Manual Action' || status === 'Manual Completed' || status === 'Needs Verification') {
     patch.completedAt = new Date()
   }
-  if (status === 'Uploading') patch.publishAttemptedAt = new Date()
   await db.publishJob.update({ where: { id: jobId }, data: patch })
   return getPublishJob(jobId)
 }
 
 function canPublishNow(job: any, options?: { scheduled?: boolean }): { ok: boolean; reason?: string } {
   if (job.contentType === 'story') return { ok: false, reason: getStoryPublishingCapability().reason }
-  if (job.scheduledAt && new Date(job.scheduledAt).getTime() > Date.now() && !options?.scheduled) {
+  if (job.scheduledAt && job.status !== 'Draft' && new Date(job.scheduledAt).getTime() > Date.now() && !options?.scheduled) {
     return { ok: false, reason: 'This job is scheduled for the future. Wait until the scheduled time or edit the schedule.' }
   }
-  if (options?.scheduled && job.status !== 'Scheduled' && job.status !== 'Uploading') {
-    // scheduler claims job first (Uploading) or may run from Scheduled
-  }
-  const allowed = ['Draft', 'Ready', 'Failed', 'Requires Manual Action', 'Scheduled', 'Uploading']
-  if (!allowed.includes(job.status) && !job.items.some((i: any) => ['Ready', 'Failed', 'Draft', 'Scheduled'].includes(i.status))) {
+  if (!job.items.some((i: any) => ['Ready', 'Failed', 'Draft', 'Scheduled'].includes(i.status))) {
     return { ok: false, reason: `Job cannot be published from status ${job.status}.` }
   }
   return { ok: true }
 }
 
-async function markItem(jobId: string, itemId: string, data: any) {
-  const db = getDb()
-  await db.publishJobItem.update({ where: { id: itemId }, data })
-  return refreshJobStatus(jobId)
+type PublishSource = 'manual' | 'scheduled' | 'automation'
+type PublishOptions = { scheduled?: boolean; confirm?: boolean; source?: PublishSource }
+type ItemOutcome =
+  | { status: 'Published'; postId: string | null; postUrl: string | null }
+  | { status: 'Failed'; message: string; code: string | null }
+  | { status: 'Needs Verification'; message: string }
+
+const ALREADY_PUBLISHING = 'This job is already uploading/publishing. Wait for it to finish.'
+const REEL_CHECK_INTERVAL_MS = 3_000
+const REEL_CHECK_TIMEOUT_MS = 60_000
+
+/** Jobs being sent to Meta by this process right now. Recovery and cancel must leave them alone. */
+const activeJobs = new Set<string>()
+let draining = false
+
+export function isPublishActive(jobId: string): boolean {
+  return activeJobs.has(jobId)
 }
 
-function historySource(options?: { scheduled?: boolean; source?: 'manual' | 'scheduled' | 'automation' }) {
-  return options?.source || (options?.scheduled ? 'scheduled' : 'manual')
+export function activePublishJobIds(): string[] {
+  return [...activeJobs]
 }
 
-async function publishPictureJob(job: any, account: any, options?: { scheduled?: boolean; source?: 'manual' | 'scheduled' | 'automation' }) {
-  const db = getDb()
-  const media = job.media.map((m: any) => m.media)
-  const caption = job.caption || ''
-  const publishableItems = job.items.filter((i: any) => ['Ready', 'Draft', 'Failed'].includes(i.status))
-  for (const item of publishableItems) {
-    await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Uploading', lastAttemptAt: new Date(), errorMessage: null, errorCode: null } })
-    await db.publishJob.update({ where: { id: job.id }, data: { status: 'Uploading', publishAttemptedAt: new Date(), lastError: null } })
+/** Called on quit: finish the Page in progress, start no new ones. */
+export async function drainPublishing(timeoutMs = 60_000): Promise<boolean> {
+  draining = true
+  const started = Date.now()
+  while (activeJobs.size && Date.now() - started < timeoutMs) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 100))
+  }
+  return activeJobs.size === 0
+}
 
-    const page = item.page
-    if (!page.encryptedPageToken) {
-      const msg = 'Page access token is missing. Re-sync the account Pages before publishing.'
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Failed', errorMessage: msg, retryCount: { increment: item.status === 'Failed' ? 1 : 0 } } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media[0]?.id || null, contentType: 'picture', caption, status: 'failed', errorMessage: msg, source: historySource(options), jobItemId: item.id } })
-      continue
-    }
+export function resumePublishing(): void {
+  draining = false
+}
 
-    try {
-      const pageToken = decryptSecret(page.encryptedPageToken)
-      if (!pageToken) throw err('Stored Page token could not be decrypted. Re-sync Pages.')
-      let postId: string | undefined
-      if (media.length === 1) {
-        const result = await publishPhotoToPage({ pageId: page.pageId, pageToken, filePath: media[0].filePath, caption, published: true })
-        postId = result.post_id || result.id
-      } else {
-        // Multi-photo: upload unpublished photos then attach to feed.
-        const attachedIds: string[] = []
-        for (const photo of media) {
-          const uploaded = await publishPhotoToPage({ pageId: page.pageId, pageToken, filePath: photo.filePath, published: false })
-          if (!uploaded.id) throw new MetaApiError('Meta did not return a photo ID for an uploaded image.')
-          attachedIds.push(uploaded.id)
-        }
-        const feed = await publishMultiPhotoFeed({ pageId: page.pageId, pageToken, attachedMediaIds: attachedIds, caption })
-        postId = feed.id
-      }
+/** True when Meta may have accepted the post although we never got a clear answer. */
+function isUncertainFailure(e: unknown, committed: boolean): boolean {
+  if (!committed) return false
+  if (e instanceof MetaApiError) return !e.code
+  const code = (e as any)?.cause?.code || (e as any)?.code
+  const neverSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'ENOENT', 'EACCES', 'EBUSY']
+  return !neverSent.includes(code)
+}
 
-      const postUrl = postId ? `https://www.facebook.com/${postId}` : null
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Published', platformPostId: postId || null, postUrl, publishedAt: new Date(), errorMessage: null, errorCode: null } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media[0]?.id || null, postId: postId || null, postUrl, contentType: 'picture', caption, status: 'published', source: historySource(options), jobItemId: item.id } })
-      await logAudit({ accountId: account.id, action: 'publishing.picture_published', message: `Published picture post to ${page.pageName}`, metadata: { jobId: job.id, itemId: item.id, pageId: page.id, postId } })
-    } catch (e) {
-      const msg = safeErrorMessage(e)
-      const code = metaErrorCode(e)
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Failed', errorMessage: msg, errorCode: code, retryCount: { increment: item.status === 'Failed' ? 1 : 0 } } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media[0]?.id || null, contentType: 'picture', caption, status: 'failed', errorMessage: msg, source: historySource(options), jobItemId: item.id } })
-      await logAudit({ accountId: account.id, level: 'error', action: 'publishing.picture_failed', message: msg, metadata: { jobId: job.id, itemId: item.id, pageId: page.id, code } })
-    }
+async function waitForReel(videoId: string, pageToken: string): Promise<ReelState> {
+  const started = Date.now()
+  while (true) {
+    // A failed status check says nothing about the Reel, so keep asking.
+    const reel = await getReelState(videoId, pageToken).catch((): ReelState => ({ state: 'processing' }))
+    if (reel.state !== 'processing' || draining || Date.now() - started > REEL_CHECK_TIMEOUT_MS) return reel
+    await new Promise<void>((resolve) => setTimeout(resolve, REEL_CHECK_INTERVAL_MS))
   }
 }
 
-async function publishReelJob(job: any, account: any, options?: { scheduled?: boolean; source?: 'manual' | 'scheduled' | 'automation' }) {
-  const db = getDb()
-  const media = job.media.map((m: any) => m.media)[0]
-  const caption = job.caption || ''
-  const publishableItems = job.items.filter((i: any) => ['Ready', 'Draft', 'Failed'].includes(i.status))
-  for (const item of publishableItems) {
-    await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Uploading', lastAttemptAt: new Date(), errorMessage: null, errorCode: null } })
-    await db.publishJob.update({ where: { id: job.id }, data: { status: 'Uploading', publishAttemptedAt: new Date(), lastError: null } })
-    const page = item.page
-    if (!page.encryptedPageToken) {
-      const msg = 'Page access token is missing. Re-sync the account Pages before publishing.'
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Failed', errorMessage: msg } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media?.id || null, contentType: 'reel', caption, status: 'failed', errorMessage: msg, source: historySource(options), jobItemId: item.id } })
-      continue
-    }
-    try {
-      const pageToken = decryptSecret(page.encryptedPageToken)
-      if (!pageToken) throw err('Stored Page token could not be decrypted. Re-sync Pages.')
-      const result = await publishReelToPage({ pageId: page.pageId, pageToken, filePath: media.filePath, fileSize: fs.statSync(media.filePath).size, description: caption, videoState: 'PUBLISHED' })
-      const postUrl = `https://www.facebook.com/${result.videoId}`
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Published', platformPostId: result.videoId, postUrl, publishedAt: new Date(), errorMessage: null, errorCode: null } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media?.id || null, postId: result.videoId, postUrl, contentType: 'reel', caption, status: 'published', source: historySource(options), jobItemId: item.id } })
-      await logAudit({ accountId: account.id, action: 'publishing.reel_published', message: `Published Reel to ${page.pageName}`, metadata: { jobId: job.id, itemId: item.id, pageId: page.id, videoId: result.videoId } })
-    } catch (e) {
-      const msg = safeErrorMessage(e)
-      const code = metaErrorCode(e)
-      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Failed', errorMessage: msg, errorCode: code, retryCount: { increment: item.status === 'Failed' ? 1 : 0 } } })
-      await db.publishingHistory.create({ data: { pageId: page.id, mediaId: media?.id || null, contentType: 'reel', caption, status: 'failed', errorMessage: msg, source: historySource(options), jobItemId: item.id } })
-      await logAudit({ accountId: account.id, level: 'error', action: 'publishing.reel_failed', message: msg, metadata: { jobId: job.id, itemId: item.id, pageId: page.id, code } })
-    }
-  }
-}
-
-export async function publishJobNow(jobId: string, options?: { scheduled?: boolean; confirm?: boolean; source?: 'manual' | 'scheduled' | 'automation' }) {
-  const db = getDb()
-  const job = await getPublishJob(jobId)
-  const account = await getAccountOrThrow(job.accountId)
-  ensureAccountPublishReady(account)
-  const check = canPublishNow(job, options)
-  if (!check.ok) throw err(check.reason || 'Job cannot be published.')
-
-  // prevent duplicate publish when already uploading (scheduler may pre-claim)
-  const fresh = await db.publishJob.findUnique({ where: { id: jobId }, select: { status: true, lockedAt: true } })
-  if (fresh?.status === 'Uploading' && !options?.scheduled) {
-    throw err('This job is already uploading/publishing. Wait for it to finish.')
-  }
-
-  // Mark target items ready before publishing (draft/failed/scheduled can be published when due)
-  await db.publishJobItem.updateMany({ where: { jobId, status: { in: ['Draft', 'Failed', 'Ready', 'Scheduled'] } }, data: { status: 'Ready', errorMessage: null, errorCode: null } })
-  await db.publishJob.update({ where: { id: jobId }, data: { status: options?.scheduled ? 'Uploading' : 'Ready', lastError: null, publishAttemptedAt: new Date(), lockedAt: options?.scheduled ? (fresh?.lockedAt || new Date()) : null } })
-
-  const prepared = await getPublishJob(jobId)
-  if (prepared.contentType === 'reel') await publishReelJob(prepared, account, options)
-  else if (prepared.contentType === 'picture') await publishPictureJob(prepared, account, options)
-  else throw err(getStoryPublishingCapability().reason)
-
-  const finalJob = await refreshJobStatus(jobId)
-  const failedItems = finalJob.items.filter((i: any) => i.status === 'Failed')
-  await db.publishJob.update({
-    where: { id: jobId },
-    data: { lastError: failedItems.length ? `${failedItems.length} Page(s) failed. See item details.` : null, lockedAt: null }
+async function sendReel(item: any, media: any, caption: string, pageToken: string, onCommit: () => void): Promise<ItemOutcome> {
+  const { videoId } = await publishReelToPage({
+    pageId: item.page.pageId,
+    pageToken,
+    filePath: media.filePath,
+    fileSize: fs.statSync(media.filePath).size,
+    description: caption,
+    videoState: 'PUBLISHED',
+    onVideoCreated: async (id) => {
+      await getDb().publishJobItem.update({ where: { id: item.id }, data: { platformPostId: id } })
+    },
+    onCommit
   })
+  const reel = await waitForReel(videoId, pageToken)
+  if (reel.state === 'failed') return { status: 'Failed', message: reel.message || 'Facebook could not process this Reel.', code: 'reel_processing_failed' }
+  if (reel.state === 'processing') return { status: 'Needs Verification', message: 'Facebook accepted this Reel and is still processing it. SuperReel keeps checking for 24 hours.' }
+  return { status: 'Published', postId: videoId, postUrl: `https://www.facebook.com/${videoId}` }
+}
+
+async function sendPictures(item: any, media: any[], caption: string, pageToken: string, onCommit: () => void): Promise<ItemOutcome> {
+  const pageId = item.page.pageId
+  let postId: string | undefined
+  if (media.length === 1) {
+    onCommit()
+    const result = await publishPhotoToPage({ pageId, pageToken, filePath: media[0].filePath, caption, published: true })
+    postId = result.post_id || result.id
+  } else {
+    // Multi-photo: upload unpublished photos, then attach them to one feed post.
+    const attachedIds: string[] = []
+    for (const photo of media) {
+      const uploaded = await publishPhotoToPage({ pageId, pageToken, filePath: photo.filePath, published: false })
+      if (!uploaded.id) throw new MetaApiError('Meta did not return a photo ID for an uploaded image.')
+      attachedIds.push(uploaded.id)
+    }
+    onCommit()
+    postId = (await publishMultiPhotoFeed({ pageId, pageToken, attachedMediaIds: attachedIds, caption })).id
+  }
+  return { status: 'Published', postId: postId || null, postUrl: postId ? `https://www.facebook.com/${postId}` : null }
+}
+
+async function sendItem(job: any, item: any): Promise<ItemOutcome> {
+  const media = job.media.map((m: any) => m.media)
+  const caption = buildFinalCaption(job.caption, job.hashtags)
+  let committed = false
+  const onCommit = () => { committed = true }
+  try {
+    if (!media.length) throw err('The media for this post is missing. Edit the post and select media again.')
+    if (!item.page.encryptedPageToken) throw err('Page access token is missing. Re-sync the account Pages before publishing.')
+    const pageToken = decryptSecret(item.page.encryptedPageToken)
+    if (!pageToken) throw err('Stored Page token could not be decrypted. Re-sync Pages.')
+    return job.contentType === 'reel'
+      ? await sendReel(item, media[0], caption, pageToken, onCommit)
+      : await sendPictures(item, media, caption, pageToken, onCommit)
+  } catch (e) {
+    const message = safeErrorMessage(e)
+    if (isUncertainFailure(e, committed)) {
+      return { status: 'Needs Verification', message: `Facebook did not confirm this post (${message}). Check the Page before you retry, because it may already be live.` }
+    }
+    return { status: 'Failed', message, code: metaErrorCode(e) }
+  }
+}
+
+/** The post may already be live, so a busy database must not turn it into a "failure". */
+async function saveItem(itemId: string, data: any): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await getDb().publishJobItem.update({ where: { id: itemId }, data })
+      return
+    } catch (e) {
+      if (attempt >= 5) throw e
+      await new Promise<void>((resolve) => setTimeout(resolve, 300 * attempt))
+    }
+  }
+}
+
+async function recordOutcome(job: any, item: any, outcome: ItemOutcome, source: PublishSource, note?: string): Promise<void> {
+  if (outcome.status === 'Published') {
+    await saveItem(item.id, { status: 'Published', platformPostId: outcome.postId, postUrl: outcome.postUrl, publishedAt: new Date(), errorMessage: null, errorCode: null })
+  } else if (outcome.status === 'Failed') {
+    await saveItem(item.id, { status: 'Failed', platformPostId: null, errorMessage: outcome.message, errorCode: outcome.code })
+  } else {
+    await saveItem(item.id, { status: 'Needs Verification', errorMessage: outcome.message, errorCode: null })
+    return // History only records results that are known.
+  }
+  const published = outcome.status === 'Published'
+  await getDb().publishingHistory.create({
+    data: {
+      pageId: item.pageId,
+      mediaId: job.media[0]?.media?.id || null,
+      postId: published ? outcome.postId : null,
+      postUrl: published ? outcome.postUrl : null,
+      contentType: job.contentType,
+      caption: buildFinalCaption(job.caption, job.hashtags),
+      status: published ? 'published' : 'failed',
+      errorMessage: published ? note || null : outcome.message,
+      source,
+      jobItemId: item.id
+    }
+  }).catch((e) => console.error('[publishing] could not write history', e))
+  await logAudit({
+    accountId: job.accountId,
+    level: published ? 'info' : 'error',
+    action: `publishing.${job.contentType}_${published ? 'published' : 'failed'}`,
+    message: published ? `Published ${job.contentType} to ${item.page.pageName}` : outcome.message,
+    metadata: { jobId: job.id, itemId: item.id, pageId: item.pageId, postId: published ? outcome.postId : null }
+  }).catch(() => undefined)
+}
+
+/** Recomputes the job from its Pages and explains any problem in words. */
+async function settleJob(jobId: string) {
+  const db = getDb()
+  const job = await refreshJobStatus(jobId)
+  const failed = job.items.filter((i) => i.status === 'Failed')
+  const unverified = job.items.filter((i) => i.status === 'Needs Verification')
+  const problems: string[] = []
+  if (failed.length) problems.push(`${failed.length} of ${job.items.length} Page(s) failed. ${failed[0].page?.pageName || 'Page'}: ${failed[0].errorMessage || 'Unknown error'}`)
+  if (unverified.length) problems.push(`${unverified.length} Page(s) need checking on Facebook.`)
+  await db.publishJob.update({ where: { id: jobId }, data: { lastError: problems.join(' ') || null, lockedAt: null } })
   return getPublishJob(jobId)
 }
 
-export async function retryPublishJob(jobId: string) {
+async function runPublish(jobId: string, options?: PublishOptions) {
   const db = getDb()
+  const before = await getPublishJob(jobId)
+  const check = canPublishNow(before, options)
+  if (!check.ok) throw err(check.reason || 'Job cannot be published.')
+  try {
+    ensureAccountPublishReady(await getAccountOrThrow(before.accountId))
+  } catch (e) {
+    // Nothing was sent. Leaving the job "Ready" would block the next try as a duplicate.
+    if (before.status === 'Ready') {
+      const message = safeErrorMessage(e)
+      await db.publishJobItem.updateMany({ where: { jobId, status: 'Ready' }, data: { status: 'Failed', errorMessage: message } })
+      await db.publishJob.updateMany({ where: { id: jobId, status: 'Ready' }, data: { status: 'Failed', lastError: message, completedAt: new Date() } })
+    }
+    throw e
+  }
+
+  // One conditional update decides who publishes.
+  const claimed = await db.publishJob.updateMany({
+    where: { id: jobId, status: { in: options?.scheduled ? ['Scheduled'] : ['Draft', 'Ready', 'Failed', 'Scheduled', 'Needs Verification'] } },
+    data: { status: 'Uploading', lockedAt: new Date(), publishAttemptedAt: new Date(), completedAt: null, lastError: null, lastSchedulerError: null, ...(options?.scheduled ? { scheduleAttemptCount: { increment: 1 } } : {}) }
+  })
+  if (claimed.count !== 1) {
+    const now = await getPublishJob(jobId)
+    throw err(now.status === 'Uploading' ? ALREADY_PUBLISHING : `Job cannot be published from status ${now.status}.`)
+  }
+
+  try {
+    await db.publishJobItem.updateMany({ where: { jobId, status: 'Failed' }, data: { status: 'Ready', retryCount: { increment: 1 }, errorMessage: null, errorCode: null } })
+    await db.publishJobItem.updateMany({ where: { jobId, status: { in: ['Draft', 'Scheduled'] } }, data: { status: 'Ready', errorMessage: null, errorCode: null } })
+    const job = await getJobWithTokens(jobId)
+    const source: PublishSource = options?.source || (options?.scheduled ? 'scheduled' : 'manual')
+    for (const item of job.items.filter((i) => i.status === 'Ready')) {
+      // On quit, untouched Pages stay "Ready"; startup recovery puts them back in the queue.
+      if (draining) return getPublishJob(jobId)
+      await db.publishJobItem.update({ where: { id: item.id }, data: { status: 'Uploading', lastAttemptAt: new Date(), platformPostId: null } })
+      await recordOutcome(job, item, await sendItem(job, item), source)
+    }
+  } catch (e) {
+    const message = safeErrorMessage(e)
+    await db.publishJobItem.updateMany({ where: { jobId, status: 'Uploading' }, data: { status: 'Needs Verification', errorMessage: `SuperReel could not save the result (${message}). Check the Page before you retry.` } })
+    await db.publishJobItem.updateMany({ where: { jobId, status: 'Ready' }, data: { status: 'Failed', errorMessage: message } })
+    await settleJob(jobId)
+    throw e
+  }
+  return settleJob(jobId)
+}
+
+export async function publishJobNow(jobId: string, options?: PublishOptions) {
+  if (draining) throw err('SuperReel is closing. Reopen it to publish.', 409)
+  if (activeJobs.has(jobId)) throw err(ALREADY_PUBLISHING)
+  activeJobs.add(jobId)
+  try {
+    return await runPublish(jobId, options)
+  } finally {
+    activeJobs.delete(jobId)
+  }
+}
+
+export async function retryPublishJob(jobId: string) {
   const job = await getPublishJob(jobId)
   if (job.contentType === 'story') throw err(getStoryPublishingCapability().reason)
-  const failed = job.items.filter((i: any) => i.status === 'Failed')
-  if (failed.length === 0) throw err('No failed Page items to retry.')
-  await db.publishJobItem.updateMany({ where: { jobId, status: 'Failed' }, data: { status: 'Ready', errorMessage: null, errorCode: null } })
-  await db.publishJob.update({ where: { id: jobId }, data: { status: 'Ready', lastError: null, completedAt: null } })
+  if (!job.items.some((i) => i.status === 'Failed')) throw err('No failed Page items to retry.')
   return publishJobNow(jobId)
 }
 
 export async function cancelPublishJob(jobId: string) {
   const db = getDb()
   const job = await getPublishJob(jobId)
-  if (job.status === 'Uploading') throw err('Cannot cancel while uploading.')
-  await db.publishJobItem.updateMany({ where: { jobId, status: { in: ['Draft', 'Ready', 'Failed', 'Requires Manual Action', 'Scheduled'] } }, data: { status: 'Cancelled' } })
-  await db.publishJob.update({ where: { id: jobId }, data: { status: 'Cancelled', completedAt: new Date(), lockedAt: null, lastSchedulerError: null } })
-  await db.scheduledPost.updateMany({ where: { pageId: { in: job.items.map((i:any)=>i.pageId) }, scheduledAt: job.scheduledAt || undefined, status: { in: ['pending','waiting_for_user_action','processing'] } }, data: { status: 'cancelled' } }).catch(()=>{})
+  if (job.status === 'Published') throw err('This post is already published.')
+  const cancelled = activeJobs.has(jobId)
+    ? { count: 0 }
+    : await db.publishJob.updateMany({ where: { id: jobId, status: { notIn: ['Uploading', 'Published'] } }, data: { status: 'Cancelled', completedAt: new Date(), lockedAt: null, lastSchedulerError: null } })
+  if (cancelled.count !== 1) throw err('Cannot cancel while uploading.')
+  await db.publishJobItem.updateMany({ where: { jobId, status: { in: ['Draft', 'Ready', 'Failed', 'Requires Manual Action', 'Scheduled', 'Needs Verification'] } }, data: { status: 'Cancelled' } })
   await logAudit({ accountId: job.accountId, action: 'publishing.job_cancelled', message: `Cancelled publishing job ${jobId}` })
   return getPublishJob(jobId)
+}
+
+/** The user looked at the Page and tells us what really happened. */
+export async function resolveUnverifiedItem(jobId: string, itemId: string, wasPublished: boolean) {
+  const job = await getJobWithTokens(jobId)
+  const item = job.items.find((i) => i.id === itemId)
+  if (!item) throw err('Page result not found.', 404)
+  if (item.status !== 'Needs Verification' || activeJobs.has(jobId)) throw err('This Page result does not need checking.')
+  await recordOutcome(job, item, wasPublished
+    ? { status: 'Published', postId: item.platformPostId, postUrl: item.platformPostId ? `https://www.facebook.com/${item.platformPostId}` : null }
+    : { status: 'Failed', message: 'You confirmed this post is not on the Page. It is safe to retry.', code: null },
+  'manual', 'Confirmed by the user after checking the Page.')
+  return settleJob(jobId)
+}
+
+/** Reels that Meta accepted but was still processing: ask again until the result is known. */
+export async function checkProcessingReels(): Promise<number> {
+  const db = getDb()
+  const items = await db.publishJobItem.findMany({
+    where: {
+      status: 'Needs Verification',
+      platformPostId: { not: null },
+      lastAttemptAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) },
+      job: { contentType: 'reel' }
+    },
+    orderBy: { updatedAt: 'asc' },
+    take: 5,
+    select: { id: true, jobId: true }
+  })
+  let resolved = 0
+  for (const { id, jobId } of items) {
+    if (activeJobs.has(jobId)) continue
+    const job = await getJobWithTokens(jobId)
+    const item = job.items.find((i) => i.id === id)
+    if (!item?.platformPostId || !item.page.encryptedPageToken) continue
+    const token = decryptSecret(item.page.encryptedPageToken)
+    if (!token) continue
+    const reel = await getReelState(item.platformPostId, token).catch((): ReelState => ({ state: 'processing' }))
+    if (reel.state === 'processing') continue
+    const source: PublishSource = job.createdBy === 'automation' ? 'automation' : job.scheduledAt ? 'scheduled' : 'manual'
+    await recordOutcome(job, item, reel.state === 'published'
+      ? { status: 'Published', postId: item.platformPostId, postUrl: `https://www.facebook.com/${item.platformPostId}` }
+      : { status: 'Failed', message: reel.message || 'Facebook could not process this Reel.', code: 'reel_processing_failed' }, source)
+    await settleJob(jobId)
+    resolved++
+  }
+  return resolved
+}
+
+/**
+ * Jobs left "Uploading" by a crash or forced quit. A Page that was mid-upload may
+ * already have the post, so it is never re-sent automatically. Pages that were
+ * not started are safe to continue.
+ */
+export async function recoverInterruptedJobs(): Promise<number> {
+  const db = getDb()
+  const stuck = await db.publishJob.findMany({
+    where: { status: 'Uploading', id: { notIn: activePublishJobIds() } },
+    select: { id: true, accountId: true, scheduledAt: true }
+  })
+  for (const job of stuck) {
+    if (activeJobs.has(job.id)) continue // Started while we were looking.
+    await db.publishJobItem.updateMany({
+      where: { jobId: job.id, status: 'Uploading' },
+      data: { status: 'Needs Verification', errorMessage: 'SuperReel closed while sending this post. Check the Page before you retry, because it may already be live.' }
+    })
+    await db.publishJobItem.updateMany({
+      where: { jobId: job.id, status: { in: ['Ready', 'Draft', 'Scheduled'] } },
+      data: job.scheduledAt
+        ? { status: 'Scheduled', errorMessage: null }
+        : { status: 'Failed', errorMessage: 'SuperReel closed before this Page was sent. It is safe to retry.' }
+    })
+    await db.publishJob.update({ where: { id: job.id }, data: { lastSchedulerError: 'Recovered after SuperReel closed during publishing.' } })
+    await settleJob(job.id)
+    await logAudit({ accountId: job.accountId, level: 'warn', action: 'publishing.recovered', message: `Recovered interrupted job ${job.id}`, metadata: { jobId: job.id } }).catch(() => undefined)
+  }
+  return stuck.length
 }
 
 export async function markManualStoryComplete(jobId: string, note?: string) {
@@ -523,8 +718,8 @@ export async function listPublishingHistory(filters?: { status?: string; content
   if (filters?.accountId && filters.accountId !== 'all') where.page = { accountId: filters.accountId }
   if (filters?.from || filters?.to) {
     where.publishedAt = {}
-    if (filters.from) where.publishedAt.gte = new Date(filters.from)
-    if (filters.to) { const d = new Date(filters.to); d.setHours(23, 59, 59, 999); where.publishedAt.lte = d }
+    if (filters.from) where.publishedAt.gte = startOfFilterDay(filters.from)
+    if (filters.to) where.publishedAt.lte = endOfFilterDay(filters.to)
   }
   if (filters?.q) {
     const q = filters.q
@@ -540,7 +735,7 @@ export async function listPublishingHistory(filters?: { status?: string; content
     where,
     orderBy: { publishedAt: 'desc' },
     include: {
-      page: { include: { account: { select: { id: true, accountName: true } } } },
+      page: { select: { id: true, pageId: true, pageName: true, accountId: true, profilePictureUrl: true, connectionStatus: true, account: { select: { id: true, accountName: true } } } },
       media: { select: { id: true, filename: true, mediaType: true } },
       jobItem: { select: { id: true, jobId: true, status: true } }
     },

@@ -1,5 +1,15 @@
 const DEFAULT_PORT = 4310
 let resolvedBase: string | null = null
+let apiToken: string | null = null
+
+/** The backend only answers requests that carry this launch's secret. */
+async function getToken(): Promise<string> {
+  if (!apiToken) {
+    const fromApp = await window.desktop?.getApiToken?.().catch(() => '')
+    apiToken = fromApp || String((import.meta as any).env?.VITE_SUPERREEL_API_TOKEN || '')
+  }
+  return apiToken || ''
+}
 
 async function getBase(): Promise<string> {
   if (resolvedBase) return resolvedBase
@@ -22,14 +32,24 @@ async function getBase(): Promise<string> {
   return resolvedBase
 }
 
+export type MetaStatus = {
+  configured: boolean
+  message: string
+  requiredScopes: string[]
+  source: 'environment' | 'app' | 'none'
+  appId: string
+  redirectUri: string
+}
+
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const base = await getBase()
+  const token = await getToken()
   const res = await fetch(`${base}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init
-  })
+    ...init,
+    headers: { 'Content-Type': 'application/json', 'X-SuperReel-Token': token, ...(init?.headers || {}) }
+  }).catch(() => { throw new Error('SuperReel could not reach its local service. Restart the app if this continues.') })
   const json = await res.json().catch(() => ({ ok: false, error: 'Invalid JSON response' }))
   if (!res.ok || !json.ok) {
     throw new Error(json.error || `Request failed (${res.status})`)
@@ -50,8 +70,8 @@ export const api = {
   analyticsSync: (params?: Record<string, string | undefined>) =>
     request<any>('/api/analytics/sync', { method: 'POST', body: JSON.stringify(params || {}) }),
   analyticsExportUrl: async (params?: Record<string, string | undefined>) => {
-    const base = await getBase()
-    const sp = new URLSearchParams()
+    const [base, token] = await Promise.all([getBase(), getToken()])
+    const sp = new URLSearchParams({ token })
     Object.entries(params || {}).forEach(([k, v]) => { if (v && v !== 'all') sp.set(k, v) })
     const qs = sp.toString()
     return `${base}/api/analytics/export${qs ? `?${qs}` : ''}`
@@ -92,8 +112,8 @@ export const api = {
       body: JSON.stringify({ files, folderId: folderId || null })
     }),
   mediaFile: (id: string) => request<any>(`/api/media/files/${id}`),
-  mediaFileContentUrl: (id: string) => `${resolvedBase || 'http://127.0.0.1:4310'}/api/media/files/${id}/content`,
-  ensureBase: () => getBase(),
+  mediaFileContentUrl: (id: string) => `${resolvedBase || 'http://127.0.0.1:4310'}/api/media/files/${id}/content?token=${encodeURIComponent(apiToken || '')}`,
+  ensureBase: async () => { await Promise.all([getBase(), getToken()]) },
   updateMediaFile: (id: string, patch: any) =>
     request<any>(`/api/media/files/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteMediaFile: (id: string, deleteFromDisk = false) =>
@@ -153,6 +173,8 @@ export const api = {
   createPublishJob: (payload: any) => request<any>('/api/publishing/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   publishJobNow: (id: string, confirm = true) => request<any>(`/api/publishing/jobs/${id}/publish`, { method: 'POST', body: JSON.stringify({ confirm }) }),
   retryPublishJob: (id: string, confirm = true) => request<any>(`/api/publishing/jobs/${id}/retry`, { method: 'POST', body: JSON.stringify({ confirm }) }),
+  resolvePublishItem: (jobId: string, itemId: string, published: boolean) =>
+    request<any>(`/api/publishing/jobs/${jobId}/items/${itemId}/resolve`, { method: 'POST', body: JSON.stringify({ published }) }),
   cancelPublishJob: (id: string) => request<any>(`/api/publishing/jobs/${id}/cancel`, { method: 'POST' }),
   markStoryManualComplete: (id: string, note?: string) => request<any>(`/api/publishing/jobs/${id}/mark-manual-complete`, { method: 'POST', body: JSON.stringify({ note: note || '' }) }),
   tasks: () => request<any[]>('/api/tasks'),
@@ -197,7 +219,12 @@ export const api = {
   settings: () => request<Record<string, string>>('/api/settings'),
   updateSetting: (key: string, value: string) =>
     request<any>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),
-  metaAuthStatus: () => request<{ configured: boolean; message: string; requiredScopes: string[] }>('/api/auth/meta/status'),
+  metaAuthStatus: () => request<MetaStatus>('/api/auth/meta/status'),
+  saveMetaCredentials: (appId: string, appSecret: string) =>
+    request<any>('/api/auth/meta/credentials', { method: 'POST', body: JSON.stringify({ appId, appSecret }) }),
+  clearMetaCredentials: () => request<any>('/api/auth/meta/credentials', { method: 'DELETE' }),
+  metaLoginAttempt: (state: string) =>
+    request<{ status: 'pending' | 'success' | 'failed' | 'expired'; message: string }>(`/api/auth/meta/attempt/${encodeURIComponent(state)}`),
   metaLogin: (params?: { accountId?: string; accountName?: string }) => {
     const sp = new URLSearchParams()
     if (params?.accountId) sp.set('accountId', params.accountId)

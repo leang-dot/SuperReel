@@ -5,7 +5,7 @@ export async function listHistory() {
   return db.publishingHistory.findMany({
     orderBy: { publishedAt: 'desc' },
     include: {
-      page: { include: { account: { select: { id: true, accountName: true } } } },
+      page: { select: { id: true, pageId: true, pageName: true, accountId: true, profilePictureUrl: true, connectionStatus: true, account: { select: { id: true, accountName: true } } } },
       media: { select: { id: true, filename: true, mediaType: true } }
     },
     take: 200

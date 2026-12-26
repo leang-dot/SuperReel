@@ -7,8 +7,12 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { startBackend, stopBackend, getBackendPort } from './server'
 import { getDb, disconnectDb } from './db'
 import { getRuntimePaths } from './runtimePaths'
+import { getApiToken } from './apiSecurity'
 
 let mainWindow: BrowserWindow | null = null
+let shutdown: Promise<void> | null = null
+let shutdownDone = false
+let reopenAfterQuit = false
 
 function logStartup(message: string, err?: unknown): void {
   try {
@@ -66,6 +70,19 @@ async function createWindow(): Promise<void> {
     mainWindow?.show()
   })
 
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  // This window holds the API token, so it must never show another site.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    const isApp = is.dev && devUrl ? new URL(url).origin === new URL(devUrl).origin : url.startsWith('file://')
+    if (isApp) return
+    event.preventDefault()
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     // Only allow external opens via explicit handler; block unexpected popups.
     if (/^https?:\/\//i.test(details.url)) {
@@ -85,6 +102,21 @@ function registerIpc(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion())
   ipcMain.handle('app:getPlatform', () => process.platform)
   ipcMain.handle('app:getBackendPort', () => getBackendPort())
+  ipcMain.handle('app:getApiToken', () => getApiToken())
+  ipcMain.handle('app:savePdf', async (event, suggestedName: string) => {
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!owner) return { ok: false, error: 'Window not found.' }
+    const name = path.basename(String(suggestedName || 'superreel-report.pdf')).replace(/[<>:"/\\|?*]/g, '-')
+    const target = await dialog.showSaveDialog(owner, { defaultPath: name, filters: [{ name: 'PDF', extensions: ['pdf'] }] })
+    if (target.canceled || !target.filePath) return { ok: false, canceled: true }
+    try {
+      const pdf = await event.sender.printToPDF({ printBackground: true, pageSize: 'A4', landscape: true })
+      await fs.promises.writeFile(target.filePath, pdf)
+      return { ok: true, path: target.filePath }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   ipcMain.handle('app:getRuntimePaths', () => {
     const p = getRuntimePaths()
     return {
@@ -143,6 +175,8 @@ if (!gotLock) {
   app.quit()
 } else {
 app.on('second-instance', () => {
+  // Opened again while the last upload is still finishing: come back right after.
+  if (shutdown) { reopenAfterQuit = true; return }
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
@@ -180,14 +214,28 @@ app.whenReady().then(async () => {
   })
 })
 
+app.on('render-process-gone', (_event, _contents, details) => logStartup(`Window process ended: ${details.reason} (${details.exitCode})`))
+
 app.on('window-all-closed', () => {
+  logStartup('Main window closed')
   if (process.platform !== 'darwin') {
     app.quit()
   }
 })
 
-app.on('before-quit', async () => {
-  await stopBackend()
-  await disconnectDb().catch(() => undefined)
+// Electron does not wait for async handlers, so hold the quit until everything is saved.
+app.on('before-quit', (event) => {
+  if (shutdownDone) return
+  logStartup('Quit requested')
+  event.preventDefault()
+  shutdown ??= stopBackend()
+    .catch((err) => logStartup('Shutdown error', err))
+    .then(() => disconnectDb())
+    .catch(() => undefined)
+    .then(() => {
+      shutdownDone = true
+      if (reopenAfterQuit) app.relaunch()
+      app.quit()
+    })
 })
 }

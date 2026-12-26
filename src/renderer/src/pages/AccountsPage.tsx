@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'react'
-import { useOutletContext } from 'react-router-dom'
+import { Link, useNavigate, useOutletContext } from 'react-router-dom'
 import {
   Plus, Trash2, RefreshCw, Link2, Shield, Users, Unlink, ExternalLink, Clock, AlertTriangle
 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, type MetaStatus } from '@/lib/api'
 import type { LayoutContext } from '@/components/layout/AppLayout'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/EmptyState'
+import { Avatar } from '@/components/ui/avatar'
+import { Notice } from '@/components/ui/notice'
+import { PageHeader } from '@/components/PageHeader'
+import { useLatest } from '@/hooks/useLatest'
 import { formatDateTime, statusTone } from '@/lib/utils'
 
 const REQUIRED = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_manage_metadata']
@@ -29,67 +33,55 @@ export default function AccountsPage() {
   const [name, setName] = useState('')
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [connecting, setConnecting] = useState(false)
+  const [attempt, setAttempt] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [metaStatus, setMetaStatus] = useState<{ configured: boolean; message: string; requiredScopes?: string[] } | null>(null)
-  const [pendingConnectId, setPendingConnectId] = useState<string | null>(null)
+  const [metaStatus, setMetaStatus] = useState<MetaStatus | null>(null)
+  const navigate = useNavigate()
+  const latest = useLatest()
+  const connecting = attempt !== null
 
   async function load() {
+    const isLatest = latest()
     setLoading(true)
-    setError(null)
     setRefreshing(true)
     try {
       const [a, m] = await Promise.all([api.accounts(), api.metaAuthStatus().catch(() => null)])
+      if (!isLatest()) return
       setAccounts(a)
       setMetaStatus(m)
+      setLoadError(null)
     } catch (e: any) {
-      setError(e.message || 'Failed to load accounts')
+      if (isLatest()) setLoadError(e.message || 'Failed to load accounts')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (isLatest()) { setLoading(false); setRefreshing(false) }
     }
   }
 
   useEffect(() => { load() }, [refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Follow this login attempt itself. The account may still show its old "expired" status.
   useEffect(() => {
-    if (!pendingConnectId) return
-    let attempts = 0
+    if (!attempt) return
+    let alive = true
+    const started = Date.now()
+    const finish = async (ok: boolean, text: string) => {
+      setAttempt(null)
+      await load()
+      if (ok) { setNotice(text); setError(null) } else { setNotice(null); setError(text) }
+    }
     const timer = setInterval(async () => {
-      attempts += 1
       try {
-        const list = await api.accounts()
-        setAccounts(list)
-        const account = list.find((a: any) => a.id === pendingConnectId)
-        if (account?.connectionStatus === 'connected') {
-          clearInterval(timer)
-          setPendingConnectId(null)
-          setConnecting(false)
-          setNotice(`${account.accountName} is connected. Authorized Pages have been synchronized.`)
-          await load()
-        } else if (account?.connectionStatus === 'error' || account?.connectionStatus === 'expired') {
-          clearInterval(timer)
-          setPendingConnectId(null)
-          setConnecting(false)
-          setError(account.lastErrorMessage || 'Meta connection failed. Check the account status.')
-        } else if (attempts >= 60) {
-          clearInterval(timer)
-          setPendingConnectId(null)
-          setConnecting(false)
-          setNotice('Login is still pending. Return to this page when you have completed Meta authorization.')
-        }
-      } catch (e: any) {
-        if (attempts >= 60) {
-          clearInterval(timer)
-          setPendingConnectId(null)
-          setConnecting(false)
-          setError(e.message || 'Failed while checking connection status')
-        }
-      }
-    }, 3000)
-    return () => clearInterval(timer)
-  }, [pendingConnectId]) // eslint-disable-line react-hooks/exhaustive-deps
+        const result = await api.metaLoginAttempt(attempt)
+        if (!alive) return
+        if (result.status === 'success') await finish(true, result.message || 'Account connected. Authorized Pages have been synchronized.')
+        else if (result.status !== 'pending') await finish(false, result.message || 'Meta login did not finish. Try again.')
+        else if (Date.now() - started > 10 * 60_000) await finish(false, 'Meta login took too long. Try again.')
+      } catch { /* The next check may work. */ }
+    }, 2000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [attempt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function createAccount() {
     if (!name.trim()) return
@@ -106,12 +98,16 @@ export default function AccountsPage() {
     }
   }
 
-  async function removeAccount(id: string) {
-    if (!confirm('Delete this account record and its local page records? This does not delete anything on Facebook.')) return
+  async function removeAccount(account: any) {
+    const id = account.id
+    const text = `Delete "${account.accountName}" from SuperReel?\n\nThis also erases its Pages (${account._count?.pages ?? 0}), scheduled posts, automation tasks and publishing history on this PC. You cannot undo it.\n\nPosts already on Facebook stay there.`
+    if (!confirm(text)) return
     setBusyId(id)
+    setError(null)
     try {
       await api.deleteAccount(id)
       await load()
+      setNotice(`"${account.accountName}" was deleted from SuperReel.`)
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -121,25 +117,25 @@ export default function AccountsPage() {
 
   async function connect(accountId?: string) {
     if (!metaStatus?.configured) {
-      setError('Configure META_APP_ID and META_APP_SECRET in .env, restart SuperReel, then connect.')
+      navigate('/settings')
       return
     }
-    setConnecting(true)
+    setAttempt('')
     setError(null)
-    setNotice('Opening Meta login. Complete authorization in the browser window; SuperReel will refresh automatically.')
+    setNotice(null)
     try {
       const result = await api.metaLogin(
         accountId ? { accountId } : { accountName: `Meta Account ${new Date().toISOString().slice(0, 10)}` }
       )
-      setPendingConnectId(result.accountId)
       if (window.desktop?.openExternal) {
         const res = await window.desktop.openExternal(result.url)
         if (!res.ok) window.open(result.url, '_blank', 'noopener,noreferrer')
       } else {
         window.open(result.url, '_blank', 'noopener,noreferrer')
       }
+      setAttempt(result.state)
     } catch (e: any) {
-      setConnecting(false)
+      setAttempt(null)
       setError(e.message || 'Failed to start Meta login')
     }
   }
@@ -152,8 +148,8 @@ export default function AccountsPage() {
       setNotice(`Synchronized ${res.count} authorized Page(s).`)
       await load()
     } catch (e: any) {
-      setError(e.message || 'Page sync failed')
       await load()
+      setError(e.message || 'Page sync failed')
     } finally {
       setBusyId(null)
     }
@@ -175,18 +171,22 @@ export default function AccountsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h2 className="page-title">Accounts</h2>
-          <p className="page-subtitle">Connect multiple authorized Facebook accounts. No passwords are stored by this app.</p>
-        </div>
-        <Button onClick={() => connect()} disabled={!metaStatus?.configured || connecting}>
-          <Link2 className="h-4 w-4 mr-2" />{connecting ? 'Waiting for Meta...' : 'Connect with Meta'}
+      <PageHeader title="Accounts" subtitle="Connect multiple authorized Facebook accounts. No passwords are stored by this app.">
+        <Button onClick={() => connect()} disabled={!metaStatus || connecting}>
+          <Link2 className="h-4 w-4" />{connecting ? 'Waiting for Meta...' : metaStatus && !metaStatus.configured ? 'Set up Meta to connect' : 'Connect with Meta'}
         </Button>
-      </div>
+      </PageHeader>
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{notice}</div>}
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {error && <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice(null)}>{notice}</Notice>}
+      {connecting && (
+        <Notice tone="info">
+          <p className="font-medium">Finish the login in your browser.</p>
+          <p className="mt-0.5 text-muted-foreground">SuperReel continues by itself when Meta says you are done.</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={() => setAttempt(null)}>Stop waiting</Button>
+        </Notice>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-[1.35fr_1fr]">
         <Card>
@@ -203,9 +203,8 @@ export default function AccountsPage() {
                 onKeyDown={(e) => e.key === 'Enter' && createAccount()}
               />
               <Button onClick={createAccount} disabled={busyId === 'new' || !name.trim()}>
-                <Plus className="h-4 w-4 mr-2" /> Add
+                <Plus className="h-4 w-4" /> Add
               </Button>
-              <Button variant="outline" onClick={load}><RefreshCw className="h-4 w-4" /></Button>
             </div>
 
             {loading && <p className="text-sm text-muted-foreground">Loading accounts...</p>}
@@ -214,7 +213,7 @@ export default function AccountsPage() {
               <EmptyState
                 title="No accounts yet"
                 description="Connect with Meta OAuth, or add a local account label first. Only connect accounts you own or are authorized to manage."
-                action={<Button onClick={() => connect()} disabled={!metaStatus?.configured}><Link2 className="h-4 w-4 mr-2" />Connect with Meta</Button>}
+                action={<Button onClick={() => connect()} disabled={!metaStatus || connecting}><Link2 className="h-4 w-4" />{metaStatus && !metaStatus.configured ? 'Set up Meta to connect' : 'Connect with Meta'}</Button>}
               />
             )}
 
@@ -225,11 +224,9 @@ export default function AccountsPage() {
                 const connected = a.connectionStatus === 'connected'
                 return (
                   <div key={a.id} className="rounded-lg border bg-background/30 p-4">
-                    <div className="flex items-start gap-4">
-                      <div className="h-10 w-10 rounded-full bg-primary/10 text-primary border border-primary/20 flex items-center justify-center font-semibold shrink-0">
-                        {(a.accountName || 'A').slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-start gap-4">
+                      <Avatar name={a.accountName} className="h-10 w-10" />
+                      <div className="min-w-[260px] flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="font-medium text-foreground truncate">{a.accountName}</p>
                           <Badge tone={statusTone(a.connectionStatus)}>{a.connectionStatus}</Badge>
@@ -238,34 +235,34 @@ export default function AccountsPage() {
                           {a._count?.pages ?? 0} pages · {a._count?.browserSessions ?? 0} browser sessions · Added {formatDateTime(a.createdAt)}
                         </p>
                         <div className="flex items-center gap-3 flex-wrap mt-2 text-[11px] text-muted-foreground">
-                          <span className="inline-flex items-center gap-1"><Clock className="h-3 w-3" />Token expires: {a.tokenExpiresAt ? formatDateTime(a.tokenExpiresAt) : 'not connected'}</span>
+                          <span className="inline-flex items-center gap-1"><Clock className="h-3 w-3 shrink-0" />Token expires: {a.tokenExpiresAt ? formatDateTime(a.tokenExpiresAt) : 'not connected'}</span>
                           <span>Last sync: {formatDateTime(a.lastSyncedAt)}</span>
                         </div>
                         {a.lastErrorMessage && (
-                          <p className="mt-2 text-xs text-amber-400 inline-flex items-start gap-1">
+                          <p className="mt-2 text-xs text-warning-text inline-flex items-start gap-1">
                             <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />{a.lastErrorMessage}
                           </p>
                         )}
                         {connected && missing.length > 0 && (
-                          <p className="mt-2 text-xs text-amber-400 inline-flex items-start gap-1">
+                          <p className="mt-2 text-xs text-warning-text inline-flex items-start gap-1">
                             <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                             Missing permissions: {missing.join(', ')}
                           </p>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center justify-end gap-2 max-w-[260px]">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button variant="outline" size="sm" onClick={() => connect(a.id)} disabled={!metaStatus?.configured || connecting} title="Reconnect with Meta OAuth">
-                          <Link2 className="h-4 w-4 mr-1" /> {connected ? 'Reconnect' : 'Connect'}
+                          <Link2 className="h-4 w-4" /> {connected ? 'Reconnect' : 'Connect'}
                         </Button>
                         <Button variant="outline" size="sm" onClick={() => sync(a.id)} disabled={!connected || busyId === a.id} title="Refresh authorized Page information">
-                          <RefreshCw className="h-4 w-4 mr-1" /> Sync
+                          <RefreshCw className="h-4 w-4" /> Sync
                         </Button>
                         {connected && (
                           <Button variant="outline" size="sm" onClick={() => disconnect(a.id)} disabled={busyId === a.id} title="Disconnect locally">
-                            <Unlink className="h-4 w-4 mr-1" /> Disconnect
+                            <Unlink className="h-4 w-4" /> Disconnect
                           </Button>
                         )}
-                        <Button variant="ghost" size="icon" onClick={() => removeAccount(a.id)} disabled={busyId === a.id} title="Delete local record">
+                        <Button variant="ghost" size="icon" onClick={() => removeAccount(a)} disabled={busyId === a.id} title="Delete local record" aria-label={`Delete ${a.accountName}`}>
                           <Trash2 className="h-4 w-4 text-muted-foreground" />
                         </Button>
                       </div>
@@ -285,7 +282,7 @@ export default function AccountsPage() {
           <CardContent className="space-y-4">
             <div className={`rounded-lg border p-4 ${metaStatus?.configured ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-amber-500/20 bg-amber-500/5'}`}>
               <div className="flex items-center gap-2">
-                <Shield className={`h-4 w-4 ${metaStatus?.configured ? 'text-emerald-400' : 'text-amber-400'}`} />
+                <Shield className={`h-4 w-4 ${metaStatus?.configured ? 'text-success-text' : 'text-warning-text'}`} />
                 <p className="text-sm font-medium">{metaStatus?.configured ? 'Credentials detected' : 'Configuration needed'}</p>
               </div>
               <p className="text-sm text-muted-foreground mt-2">{metaStatus?.message || 'Checking...'}</p>
@@ -311,13 +308,7 @@ export default function AccountsPage() {
               <p className="text-xs text-muted-foreground">Some permissions require Meta App Review. Missing scopes are shown per account after connection.</p>
             </div>
 
-            <div className="rounded-lg border bg-background/40 p-3 text-xs text-muted-foreground space-y-1">
-              <p className="font-medium text-foreground">Required .env values</p>
-              <p><code>META_APP_ID</code></p>
-              <p><code>META_APP_SECRET</code></p>
-              <p><code>META_REDIRECT_URI=http://localhost:4310/api/auth/meta/callback</code></p>
-              <p><code>APP_ENCRYPTION_KEY</code></p>
-            </div>
+            <Link to="/settings" className="block text-sm text-info-text hover:underline">{metaStatus?.configured ? 'Change the Meta app in Settings' : 'Add your Meta app ID and secret in Settings'}</Link>
 
             <a
               href="https://developers.facebook.com/"

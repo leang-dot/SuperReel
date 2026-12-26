@@ -254,6 +254,26 @@ export async function renameFolder(id: string, folderName: string): Promise<any>
   return db.mediaFolder.findUnique({ where: { id }, include: { _count: { select: { files: true, children: true } } } })
 }
 
+/** Deleting this media would silently change or break a post that is still going out. */
+async function assertMediaNotInUse(mediaIds: string[], folderIds: string[] = []): Promise<void> {
+  const db = getDb()
+  const jobs = await db.publishJob.count({
+    where: { status: { in: ['Draft', 'Ready', 'Scheduled', 'Uploading', 'Failed'] }, media: { some: { mediaId: { in: mediaIds } } } }
+  })
+  const tasks = await db.automationTask.findMany({
+    where: { status: { in: ['active', 'paused', 'pending_approval'] } },
+    select: { name: true, mediaSelection: true, mediaFolderId: true, mediaIds: true }
+  })
+  const wanted = new Set(mediaIds)
+  const task = tasks.find((t) => {
+    if (t.mediaSelection === 'folder') return Boolean(t.mediaFolderId && folderIds.includes(t.mediaFolderId))
+    try { return (JSON.parse(t.mediaIds || '[]') as string[]).some((id) => wanted.has(id)) } catch { return false }
+  })
+  if (!jobs && !task) return
+  const uses = [jobs ? `${jobs} post(s) that are not published yet` : '', task ? `the automation task "${task.name}"` : ''].filter(Boolean)
+  throw Object.assign(new Error(`This media is used by ${uses.join(' and ')}. Cancel or change that first.`), { status: 409 })
+}
+
 export async function deleteFolder(id: string, deleteFiles = false): Promise<{ folders: number; files: number }> {
   const db = getDb()
   const folder = await db.mediaFolder.findUnique({ where: { id } })
@@ -265,6 +285,7 @@ export async function deleteFolder(id: string, deleteFiles = false): Promise<{ f
   })
   const folderIds = descendants.map((f) => f.id)
   const files = await db.mediaFile.findMany({ where: { folderId: { in: folderIds } } })
+  await assertMediaNotInUse(files.map((f) => f.id), folderIds)
 
   if (deleteFiles) {
     for (const file of files) {
@@ -555,6 +576,7 @@ export async function deleteMediaFile(id: string, deleteFromDisk = false): Promi
   const db = getDb()
   const file = await db.mediaFile.findUnique({ where: { id } })
   if (!file) return
+  await assertMediaNotInUse([id])
   if (deleteFromDisk && isInsideMediaRoot(file.filePath) && fs.existsSync(file.filePath)) {
     try { fs.unlinkSync(file.filePath) } catch {}
   }
@@ -582,6 +604,7 @@ export async function batchMediaFiles(params: {
   if (ids.length === 0) return { affected: 0 }
 
   if (params.action === 'delete') {
+    await assertMediaNotInUse(ids) // Check everything first, so nothing is half deleted.
     for (const id of ids) await deleteMediaFile(id, params.deleteFromDisk === true)
     return { affected: ids.length }
   }

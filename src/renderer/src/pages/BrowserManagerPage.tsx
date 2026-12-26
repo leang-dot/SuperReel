@@ -21,8 +21,10 @@ import type { LayoutContext } from '@/components/layout/AppLayout'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/field'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/EmptyState'
+import { Notice } from '@/components/ui/notice'
 import { formatDateTime, statusTone } from '@/lib/utils'
 
 type ScrollConfig = { direction: 'up' | 'down'; amount: number }
@@ -50,11 +52,13 @@ export default function BrowserManagerPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   async function load() {
     setLoading(true)
-    setError(null)
+    setLoadError(null)
     setRefreshing(true)
     try {
       const [s, a, p, b] = await Promise.all([
@@ -72,7 +76,7 @@ export default function BrowserManagerPage() {
         return s.find((item) => item.inMemory)?.id || ''
       })
     } catch (e: any) {
-      setError(e.message || 'Failed to load browser sessions')
+      setLoadError(e.message || 'Failed to load browser sessions')
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -201,23 +205,24 @@ export default function BrowserManagerPage() {
     <div className="space-y-6">
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
-          <h2 className="page-title">Browser Manager</h2>
+          <h1 className="page-title">Browser Manager</h1>
           <p className="page-subtitle">
             User-controlled Playwright sessions with isolated profiles. No cookie import, password capture, or security bypass.
           </p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" onClick={load} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />Refresh
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh
           </Button>
           <Button variant="destructive" onClick={stopAll} disabled={busy === 'stop-all'}>
-            <Square className="h-4 w-4 mr-2" />Stop All
+            <Square className="h-4 w-4" />Stop All
           </Button>
         </div>
       </div>
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{notice}</div>}
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {error && <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice(null)}>{notice}</Notice>}
 
       <div className="grid gap-6 xl:grid-cols-[1fr_1.2fr]">
         <Card>
@@ -238,18 +243,18 @@ export default function BrowserManagerPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium" htmlFor="browser-session-account">Linked account (optional)</label>
-              <select
+              <Select
                 id="browser-session-account"
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+               
                 value={newSessionAccountId}
                 onChange={(e) => setNewSessionAccountId(e.target.value)}
               >
                 <option value="">No account link</option>
                 {accounts.map((a) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
-              </select>
+              </Select>
             </div>
             <Button className="w-full" onClick={createSession} disabled={!sessionName.trim() || busy === 'new-session'}>
-              <Plus className="h-4 w-4 mr-2" />{busy === 'new-session' ? 'Creating...' : 'Create session'}
+              <Plus className="h-4 w-4" />{busy === 'new-session' ? 'Creating...' : 'Create session'}
             </Button>
             <div className="rounded-lg border bg-background/40 p-3 text-xs text-muted-foreground space-y-1">
               <p className="flex items-center gap-1.5 font-medium text-foreground"><ShieldCheck className="h-3.5 w-3.5" />Safe automation boundary</p>
@@ -297,7 +302,7 @@ export default function BrowserManagerPage() {
         <EmptyState
           title="No browser sessions"
           description="Create an isolated browser session to open and manage tabs for authorized manual workflows."
-          action={<Button onClick={() => document.getElementById('browser-session-name')?.focus()}><Plus className="h-4 w-4 mr-2" />Create your first session</Button>}
+          action={<Button onClick={() => document.getElementById('browser-session-name')?.focus()}><Plus className="h-4 w-4" />Create your first session</Button>}
         />
       )}
 
@@ -345,7 +350,7 @@ export default function BrowserManagerPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 {!session.inMemory && (
-                  <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-300 flex items-start gap-2">
+                  <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs text-warning-text flex items-start gap-2">
                     <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                     This session record is closed. Create a new session to open tabs in the current app process.
                   </div>
@@ -368,8 +373,8 @@ export default function BrowserManagerPage() {
                         onChange={(e) => setTabUrl(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && openTab()}
                       />
-                      <select
-                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      <Select
+                       
                         value={tabPageRef}
                         onChange={(e) => setTabPageRef(e.target.value)}
                         aria-label="Linked Facebook Page for tab"
@@ -378,10 +383,10 @@ export default function BrowserManagerPage() {
                         {pages.map((p) => (
                           <option key={p.id} value={p.id}>{p.pageName} · {p.account?.accountName || 'Unknown account'}</option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                     <Button size="sm" onClick={openTab} disabled={!tabUrl.trim() || busy === 'new-tab'}>
-                      <ExternalLink className="h-4 w-4 mr-2" />{busy === 'new-tab' ? 'Opening...' : 'Open tab'}
+                      <ExternalLink className="h-4 w-4" />{busy === 'new-tab' ? 'Opening...' : 'Open tab'}
                     </Button>
                   </div>
                 )}
@@ -411,32 +416,44 @@ export default function BrowserManagerPage() {
 
                           <div className="flex flex-wrap gap-2">
                             <Button variant="outline" size="sm" onClick={() => runTabAction(tab, () => api.switchBrowserTab(tab.id), `Switched to "${tab.tabName}".`)} disabled={!session.inMemory || busy === tab.id} title="Switch to tab">
-                              <Monitor className="h-3.5 w-3.5 mr-1" />Switch
+                              <Monitor className="h-3.5 w-3.5" />Switch
                             </Button>
                             <Button variant="outline" size="sm" onClick={() => runTabAction(tab, () => api.refreshBrowserTab(tab.id), `Refreshed "${tab.tabName}".`)} disabled={!session.inMemory || busy === tab.id} title="Refresh tab">
-                              <RefreshCw className="h-3.5 w-3.5 mr-1" />Refresh
+                              <RefreshCw className="h-3.5 w-3.5" />Refresh
                             </Button>
-                            <Button variant="outline" size="sm" onClick={async () => {
-                              const next = window.prompt('New tab name', tab.tabName)
-                              if (next?.trim()) await runTabAction(tab, () => api.renameBrowserTab(tab.id, next.trim()), 'Tab renamed.')
-                            }} disabled={!session.inMemory || busy === tab.id} title="Rename tab">
+                            <Button variant="outline" size="sm" onClick={() => setRenaming({ id: tab.id, name: tab.tabName })} disabled={!session.inMemory || busy === tab.id} title="Rename tab">
                               Rename
                             </Button>
                             <Button variant="ghost" size="sm" onClick={() => runTabAction(tab, () => api.closeBrowserTab(tab.id), `Closed "${tab.tabName}".`)} disabled={!session.inMemory || busy === tab.id} title="Close tab">
-                              <Trash2 className="h-3.5 w-3.5 mr-1" />Close
+                              <Trash2 className="h-3.5 w-3.5" />Close
                             </Button>
                           </div>
 
+                          {/* Electron has no window.prompt, so renaming happens here. */}
+                          {renaming?.id === tab.id && (
+                            <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
+                              e.preventDefault()
+                              const next = renaming?.name.trim()
+                              if (!next) return
+                              await runTabAction(tab, () => api.renameBrowserTab(tab.id, next), 'Tab renamed.')
+                              setRenaming(null)
+                            }}>
+                              <Input autoFocus aria-label="New tab name" className="h-9 min-w-[180px] flex-1" value={renaming?.name || ''} onChange={(e) => setRenaming({ id: tab.id, name: e.target.value })} />
+                              <Button type="submit" size="sm" disabled={!renaming?.name.trim() || busy === tab.id}>Save name</Button>
+                              <Button type="button" size="sm" variant="ghost" onClick={() => setRenaming(null)}>Keep old name</Button>
+                            </form>
+                          )}
+
                           <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-                            <select
-                              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                            <Select
+                              className="h-9 px-2 w-auto"
                               value={config.direction}
                               onChange={(e) => updateScrollConfig(tab.id, { direction: e.target.value as 'up' | 'down' })}
                               aria-label={`Scroll direction for ${tab.tabName}`}
                             >
                               <option value="down">Down</option>
                               <option value="up">Up</option>
-                            </select>
+                            </Select>
                             <Input
                               type="number"
                               min={100}
@@ -448,19 +465,19 @@ export default function BrowserManagerPage() {
                               aria-label={`Scroll amount for ${tab.tabName}`}
                             />
                             <Button variant="outline" size="sm" onClick={() => scrollAction(tab, 'once')} disabled={!session.inMemory || busy === tab.id} title="Scroll once">
-                              {config.direction === 'up' ? <ArrowUp className="h-3.5 w-3.5 mr-1" /> : <ArrowDown className="h-3.5 w-3.5 mr-1" />}Scroll once
+                              {config.direction === 'up' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}Scroll once
                             </Button>
                             <Button variant="outline" size="sm" onClick={() => scrollAction(tab, 'start')} disabled={!session.inMemory || busy === tab.id} title="Start auto scroll">
-                              <Play className="h-3.5 w-3.5 mr-1" />Auto scroll
+                              <Play className="h-3.5 w-3.5" />Auto scroll
                             </Button>
                             <Button variant="outline" size="sm" onClick={() => scrollAction(tab, 'pause')} disabled={!session.inMemory || busy === tab.id} title="Pause auto scroll">
-                              <Pause className="h-3.5 w-3.5 mr-1" />Pause
+                              <Pause className="h-3.5 w-3.5" />Pause
                             </Button>
                             <Button variant="outline" size="sm" onClick={() => scrollAction(tab, 'resume')} disabled={!session.inMemory || busy === tab.id} title="Resume auto scroll">
-                              <RefreshCw className="h-3.5 w-3.5 mr-1" />Resume
+                              <RefreshCw className="h-3.5 w-3.5" />Resume
                             </Button>
                             <Button variant="ghost" size="sm" onClick={() => scrollAction(tab, 'stop')} disabled={!session.inMemory || busy === tab.id} title="Stop auto scroll">
-                              <Square className="h-3.5 w-3.5 mr-1" />Stop
+                              <Square className="h-3.5 w-3.5" />Stop
                             </Button>
                           </div>
                         </div>

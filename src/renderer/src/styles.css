@@ -21,10 +21,19 @@
     --destructive: 0 72% 51%;
     --destructive-foreground: 210 40% 98%;
     --border: 220 13% 87%;
-    --input: 220 13% 87%;
+    --input: 220 9% 55%;
     --ring: 221 83% 53%;
     --success: 142 71% 45%;
     --warning: 38 92% 50%;
+    --success-text: 163 94% 24%;
+    --warning-text: 23 83% 31%;
+    --danger-text: 0 74% 42%;
+    --info-text: 224 76% 45%;
+    --reel-text: 295 72% 36%;
+    --chart-published: 162 78% 32%;
+    --chart-failed: 0 72% 51%;
+    --chart-manual: 32 95% 40%;
+    color-scheme: light;
     --radius: 0.75rem;
   }
 
@@ -43,13 +52,22 @@
     --muted-foreground: 215 20% 65%;
     --accent: 217 24% 18%;
     --accent-foreground: 210 40% 96%;
-    --destructive: 0 72% 55%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 210 40% 98%;
     --border: 217 22% 18%;
-    --input: 217 22% 18%;
+    --input: 217 15% 44%;
     --ring: 217 91% 60%;
     --success: 142 70% 45%;
     --warning: 38 92% 55%;
+    --success-text: 158 64% 52%;
+    --warning-text: 43 96% 56%;
+    --danger-text: 0 91% 74%;
+    --info-text: 213 94% 70%;
+    --reel-text: 292 91% 78%;
+    --chart-published: 158 58% 44%;
+    --chart-failed: 0 84% 65%;
+    --chart-manual: 38 88% 52%;
+    color-scheme: dark;
   }
 }
 
@@ -65,11 +83,25 @@
     margin: 0;
     overflow: hidden;
   }
+  ::selection { background: hsl(var(--primary) / 0.3); }
+  input[type='checkbox'], input[type='radio'] {
+    @apply h-4 w-4 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+    accent-color: hsl(var(--primary));
+  }
   /* Scrollbar */
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
   ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.5); background-clip: content-box; }
+}
+
+/* Printing is how the Analytics PDF is made: only the page itself, in full. */
+@media print {
+  html, body, #root, #app-shell, #app-column, #main-scroll { height: auto !important; overflow: visible !important; display: block !important; }
+  aside, header, .no-print { display: none !important; }
+  .print-block { break-inside: avoid; }
+  .recharts-responsive-container, .recharts-wrapper { width: 100% !important; }
+  .recharts-surface { width: 100% !important; height: auto !important; }
 }
 
 @layer components {

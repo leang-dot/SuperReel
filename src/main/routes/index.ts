@@ -48,7 +48,7 @@ import {
 } from '../services/automationService'
 import {
   getAutomationState,
-  runAutomationNow
+  runAutomationTick
 } from '../services/automationEngineService'
 import { buildAnalyticsExport, getAnalyticsOverview, resolveAnalyticsRange, syncPageInsights } from '../services/analyticsService'
 import {
@@ -66,6 +66,7 @@ import {
   listPublishJobs,
   markManualStoryComplete,
   publishJobNow,
+  resolveUnverifiedItem,
   retryPublishJob
 } from '../services/publishService'
 import {
@@ -77,6 +78,7 @@ import {
   runSchedulerTick,
   updateScheduledJob
 } from '../services/schedulerService'
+import { clearMetaCredentials, getMetaCredentialStatus, saveMetaCredentials } from '../services/metaCredentialsService'
 import { getSettings, updateSetting } from '../services/settingsService'
 import { getSelectedPageIds, setSelectedPageIds } from '../services/selectionService'
 import { logAudit } from '../services/auditService'
@@ -140,6 +142,15 @@ body{font-family:Segoe UI,system-ui,sans-serif;background:#0b1220;color:#e5e7eb;
 </div></body></html>`
 }
 
+type LoginAttempt = { status: 'pending' | 'success' | 'failed'; message: string; expiresAt: number }
+const LOGIN_TTL_MS = 10 * 60 * 1000
+const loginAttempts = new Map<string, LoginAttempt>()
+
+function finishLogin(state: string, status: 'success' | 'failed', message: string): void {
+  const attempt = loginAttempts.get(state)
+  if (attempt?.status === 'pending') loginAttempts.set(state, { ...attempt, status, message })
+}
+
 export function registerRoutes(app: Express): void {
   app.get('/api/health', asyncHandler(async (_req, res) => {
     const db = getDb()
@@ -193,7 +204,7 @@ export function registerRoutes(app: Express): void {
     const format = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv'
     const file = await buildAnalyticsExport(analyticsFilters(req), format as any)
     res.setHeader('Content-Type', file.mimeType)
-    res.setHeader('Content-Disposition', "attachment; filename=\"\"")
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`)
     res.send(file.body)
   }))
 
@@ -466,6 +477,12 @@ export function registerRoutes(app: Express): void {
     }
     res.json({ ok: true, data: await retryPublishJob(param(req, 'id')) })
   }))
+  app.post('/api/publishing/jobs/:id/items/:itemId/resolve', asyncHandler(async (req, res) => {
+    if (typeof req.body?.published !== 'boolean') {
+      return res.status(400).json({ ok: false, error: 'Say whether the post is on the Page.' })
+    }
+    res.json({ ok: true, data: await resolveUnverifiedItem(param(req, 'id'), param(req, 'itemId'), req.body.published) })
+  }))
   app.post('/api/publishing/jobs/:id/cancel', asyncHandler(async (req, res) => {
     res.json({ ok: true, data: await cancelPublishJob(param(req, 'id')) })
   }))
@@ -498,7 +515,7 @@ export function registerRoutes(app: Express): void {
     res.json({ ok: true, data: await cancelScheduledJob(param(req, 'id')) })
   }))
   app.post('/api/schedule/run-due', asyncHandler(async (_req, res) => {
-    res.json({ ok: true, data: await runSchedulerTick() })
+    res.json({ ok: true, data: await runSchedulerTick({ checkReels: true }) })
   }))
   app.get('/api/schedule/state', asyncHandler(async (_req, res) => {
     res.json({ ok: true, data: getSchedulerState() })
@@ -539,7 +556,7 @@ export function registerRoutes(app: Express): void {
     to: typeof req.query.to === 'string' ? req.query.to : undefined
   })
   app.get('/api/automation/state', asyncHandler(async (_req, res) => res.json({ ok: true, data: getAutomationState() })))
-  app.post('/api/automation/run-due', asyncHandler(async (_req, res) => res.json({ ok: true, data: await runAutomationNow() })))
+  app.post('/api/automation/run-due', asyncHandler(async (_req, res) => res.json({ ok: true, data: await runAutomationTick() })))
   app.get('/api/automation/tasks', asyncHandler(async (req, res) => res.json({ ok: true, data: await listAutomationTasks(taskFilters(req)) })))
   app.get('/api/automation/tasks/:id', asyncHandler(async (req, res) => res.json({ ok: true, data: await getAutomationTask(param(req, 'id')) })))
   app.post('/api/automation/tasks', asyncHandler(async (req, res) => res.json({ ok: true, data: await createAutomationTask(req.body || {}) })))
@@ -578,20 +595,36 @@ export function registerRoutes(app: Express): void {
     res.json({
       ok: true,
       data: {
-        configured,
+        ...getMetaCredentialStatus(),
         requiredScopes: REQUIRED_SCOPES,
         message: configured
           ? 'Meta app credentials detected. OAuth connect is enabled.'
-          : 'Meta app credentials not configured. Set META_APP_ID and META_APP_SECRET in .env to enable OAuth.'
+          : 'Add your Meta App ID and App secret in Settings to connect Facebook accounts.'
       }
     })
+  }))
+
+  app.post('/api/auth/meta/credentials', asyncHandler(async (req, res) => {
+    res.json({ ok: true, data: await saveMetaCredentials(req.body || {}) })
+  }))
+  app.delete('/api/auth/meta/credentials', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: await clearMetaCredentials() })
+  }))
+
+  // The window polls this, so a failed or cancelled login is shown right away.
+  app.get('/api/auth/meta/attempt/:state', asyncHandler(async (req, res) => {
+    const attempt = loginAttempts.get(param(req, 'state'))
+    const expired = !attempt || (attempt.status === 'pending' && attempt.expiresAt < Date.now())
+    res.json({ ok: true, data: expired
+      ? { status: 'expired', message: 'This login took too long. Start again.' }
+      : { status: attempt.status, message: attempt.message } })
   }))
 
   app.get('/api/auth/meta/login', asyncHandler(async (req, res) => {
     if (!isMetaConfigured()) {
       return res.status(400).json({
         ok: false,
-        error: 'Meta credentials are not configured. Set META_APP_ID and META_APP_SECRET in .env and restart SuperReel.'
+        error: 'Add your Meta App ID and App secret in Settings to connect Facebook accounts.'
       })
     }
 
@@ -609,13 +642,11 @@ export function registerRoutes(app: Express): void {
     if (!existing) return res.status(404).json({ ok: false, error: 'Account record not found' })
 
     const state = crypto.randomBytes(24).toString('base64url')
-    await db.oAuthState.create({
-      data: {
-        state,
-        accountId,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000)
-      }
-    })
+    const expiresAt = Date.now() + LOGIN_TTL_MS
+    await db.oAuthState.deleteMany({ where: { expiresAt: { lt: new Date() } } })
+    await db.oAuthState.create({ data: { state, accountId, expiresAt: new Date(expiresAt) } })
+    for (const [key, value] of loginAttempts) if (value.expiresAt < Date.now()) loginAttempts.delete(key)
+    loginAttempts.set(state, { status: 'pending', message: 'Waiting for you to finish in the browser.', expiresAt })
 
     await logAudit({
       accountId,
@@ -632,6 +663,7 @@ export function registerRoutes(app: Express): void {
     const oauthError = typeof req.query.error === 'string' ? req.query.error : ''
 
     if (oauthError) {
+      finishLogin(stateParam, 'failed', 'The Facebook login was cancelled. Nothing was changed.')
       return res.status(400).type('html').send(callbackPage('Connection cancelled', oauthError, false))
     }
     if (!stateParam || typeof req.query.code !== 'string') {
@@ -641,6 +673,12 @@ export function registerRoutes(app: Express): void {
     const stateRow = await db.oAuthState.findUnique({ where: { state: stateParam } })
     if (!stateRow || stateRow.usedAt || stateRow.expiresAt.getTime() < Date.now()) {
       return res.status(400).type('html').send(callbackPage('Invalid or expired state', 'Restart the connection from SuperReel.', false))
+    }
+
+    // Single use, even when the browser sends the callback twice at once.
+    const claimed = await db.oAuthState.updateMany({ where: { id: stateRow.id, usedAt: null }, data: { usedAt: new Date() } })
+    if (claimed.count !== 1) {
+      return res.status(400).type('html').send(callbackPage('Already used', 'This login link was already used. Return to SuperReel.', false))
     }
 
     try {
@@ -667,8 +705,6 @@ export function registerRoutes(app: Express): void {
         accountName: identity.name || undefined
       })
 
-      await db.oAuthState.update({ where: { id: stateRow.id }, data: { usedAt: new Date() } })
-
       let syncMessage = 'Account connected. Page synchronization will continue automatically.'
       try {
         const result = await syncAccountPages(accountId)
@@ -683,9 +719,11 @@ export function registerRoutes(app: Express): void {
         message: syncMessage
       })
 
+      finishLogin(stateParam, 'success', syncMessage)
       return res.type('html').send(callbackPage('Connection complete', syncMessage, true))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
+      finishLogin(stateParam, 'failed', `Facebook login failed: ${message}`)
       await logAudit({
         accountId: stateRow.accountId,
         level: 'error',

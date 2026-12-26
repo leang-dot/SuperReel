@@ -1,39 +1,50 @@
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { lazy, Suspense, useEffect } from 'react'
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppLayout } from './components/layout/AppLayout'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { ThemeProvider } from './components/theme-provider'
-import DashboardPage from './pages/DashboardPage'
-import AccountsPage from './pages/AccountsPage'
-import PagesPage from './pages/PagesPage'
-import BrowserManagerPage from './pages/BrowserManagerPage'
-import MediaLibraryPage from './pages/MediaLibraryPage'
-import ReelsManagerPage from './pages/ReelsManagerPage'
-import PostManagerPage from './pages/PostManagerPage'
-import StoryManagerPage from './pages/StoryManagerPage'
-import SchedulerPage from './pages/SchedulerPage'
-import HistoryPage from './pages/HistoryPage'
-import AutomationPage from './pages/AutomationPage'
-import AnalyticsPage from './pages/AnalyticsPage'
-import SettingsPage from './pages/SettingsPage'
+
+const loaders = [
+  ['/', () => import('./pages/DashboardPage')],
+  ['/accounts', () => import('./pages/AccountsPage')],
+  ['/pages', () => import('./pages/PagesPage')],
+  ['/browser', () => import('./pages/BrowserManagerPage')],
+  ['/media', () => import('./pages/MediaLibraryPage')],
+  ['/reels', () => import('./pages/ReelsManagerPage')],
+  ['/posts', () => import('./pages/PostManagerPage')],
+  ['/stories', () => import('./pages/StoryManagerPage')],
+  ['/scheduler', () => import('./pages/SchedulerPage')],
+  ['/history', () => import('./pages/HistoryPage')],
+  ['/automation', () => import('./pages/AutomationPage')],
+  ['/analytics', () => import('./pages/AnalyticsPage')],
+  ['/settings', () => import('./pages/SettingsPage')]
+] as const
+
+// The first page loads alone, so the window opens fast. The rest follow when idle, so the menu feels instant.
+const pages = loaders.map(([path, load]) => [path, lazy(load)] as const)
+const loadRest = () => { for (const [, load] of loaders) load().catch(() => {}) }
+
+function PageFrame({ children }: { children: React.ReactNode }) {
+  const { pathname } = useLocation()
+  return (
+    <ErrorBoundary key={pathname}>
+      <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading page...</p>}>{children}</Suspense>
+    </ErrorBoundary>
+  )
+}
 
 export default function App() {
+  useEffect(() => {
+    const id = window.requestIdleCallback(loadRest, { timeout: 1500 })
+    return () => window.cancelIdleCallback(id)
+  }, [])
+
   return (
     <ThemeProvider>
       <HashRouter>
         <Routes>
           <Route element={<AppLayout />}>
-            <Route path="/" element={<DashboardPage />} />
-            <Route path="/accounts" element={<AccountsPage />} />
-            <Route path="/pages" element={<PagesPage />} />
-            <Route path="/browser" element={<BrowserManagerPage />} />
-            <Route path="/media" element={<MediaLibraryPage />} />
-            <Route path="/reels" element={<ReelsManagerPage />} />
-            <Route path="/posts" element={<PostManagerPage />} />
-            <Route path="/stories" element={<StoryManagerPage />} />
-            <Route path="/scheduler" element={<SchedulerPage />} />
-            <Route path="/history" element={<HistoryPage />} />
-            <Route path="/automation" element={<AutomationPage />} />
-            <Route path="/analytics" element={<AnalyticsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
+            {pages.map(([path, Page]) => <Route key={path} path={path} element={<PageFrame><Page /></PageFrame>} />)}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

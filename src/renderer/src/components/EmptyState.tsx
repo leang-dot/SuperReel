@@ -1,27 +1,24 @@
-import { AlertTriangle } from 'lucide-react'
-import { Card, CardContent } from '@/components/ui/card'
+import { Inbox, type LucideIcon } from 'lucide-react'
 
 export function EmptyState({
   title,
   description,
-  action
+  action,
+  icon: Icon = Inbox
 }: {
   title: string
   description: string
   action?: React.ReactNode
+  icon?: LucideIcon
 }) {
   return (
-    <Card className="border-dashed">
-      <CardContent className="py-10 flex flex-col items-center text-center gap-3">
-        <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
-          <AlertTriangle className="h-5 w-5" />
-        </div>
-        <div>
-          <p className="font-medium text-foreground">{title}</p>
-          <p className="text-sm text-muted-foreground mt-1 max-w-md">{description}</p>
-        </div>
-        {action}
-      </CardContent>
-    </Card>
+    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-6 py-10 text-center">
+      <Icon className="h-6 w-6 text-muted-foreground" aria-hidden />
+      <div>
+        <p className="font-medium text-foreground">{title}</p>
+        <p className="mt-1 max-w-md text-sm text-muted-foreground">{description}</p>
+      </div>
+      {action}
+    </div>
   )
 }

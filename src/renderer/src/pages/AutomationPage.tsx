@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useOutletContext } from 'react-router-dom'
-import { Bot, CheckCircle2, Clock3, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle } from 'lucide-react'
+import { Bot, CheckCircle2, FileVideo2, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { LayoutContext } from '@/components/layout/AppLayout'
 import { Badge } from '@/components/ui/badge'
@@ -8,7 +8,15 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/EmptyState'
 import { Input } from '@/components/ui/input'
-import { formatDateTime, statusTone } from '@/lib/utils'
+import { Select, Textarea } from '@/components/ui/field'
+import { Notice, type NoticeTone } from '@/components/ui/notice'
+import { PageHeader } from '@/components/PageHeader'
+import { ZonedTimeHint } from '@/components/ZonedTimeHint'
+import { PublishItems } from '@/components/publishing/PublishItems'
+import { NOTIFICATIONS_CHANGED } from '@/components/layout/Topbar'
+import { useLatest } from '@/hooks/useLatest'
+import { DEFAULT_TIMEZONE, timezoneOptions, toZonedInput } from '@/lib/zonedTime'
+import { formatDateTime, formatNumber, pageNames, statusLabel, statusTone } from '@/lib/utils'
 
 type FormState = {
   name: string
@@ -60,12 +68,31 @@ const EMPTY_FORM: FormState = {
   enabled: true
 }
 
-function toLocalInput(value?: string | Date | null) {
-  if (!value) return ''
-  const d = typeof value === 'string' ? new Date(value) : value
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+type Message = { tone: NoticeTone; text: string }
+
+const OPEN_RUN = ['pending', 'pending_approval', 'approved', 'running']
+
+/** Only the buttons that make sense now. A finished task starts again; a paused one resumes. */
+function actionsFor(task: any): TaskAction[] {
+  if (task.status === 'active') return ['pause', 'stop']
+  if (task.status === 'pending_approval') return ['pause', 'stop']
+  if (task.status === 'paused') return ['resume', 'stop']
+  return ['start']
+}
+
+type TaskAction = 'start' | 'pause' | 'resume' | 'stop'
+const ACTIONS: Record<TaskAction, { label: string; done: string; icon: typeof Play }> = {
+  start: { label: 'Start', done: 'Task started.', icon: Play },
+  pause: { label: 'Pause', done: 'Task paused. It will not run until you resume it.', icon: Pause },
+  resume: { label: 'Resume', done: 'Task resumed.', icon: RotateCcw },
+  stop: { label: 'Stop', done: 'Task stopped.', icon: Square }
+}
+
+/** "1 of 2 Pages published", or null when nothing was sent. */
+function outcome(execution: any): string | null {
+  const items: any[] = execution.publishJob?.items || []
+  if (!items.length || !['published', 'failed', 'cancelled'].includes(execution.status)) return null
+  return `${items.filter((i) => i.status === 'Published').length} of ${items.length} Page${items.length === 1 ? '' : 's'} published`
 }
 
 function parseMediaIds(value?: string | null): string[] {
@@ -90,8 +117,12 @@ export default function AutomationPage() {
   const location = useLocation()
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const latest = useLatest()
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [message, setMessage] = useState<Message | null>(null)
+  const [formMessage, setFormMessage] = useState<Message | null>(null)
+  const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null)
+  const [defaultZone, setDefaultZone] = useState(DEFAULT_TIMEZONE)
   const [tasks, setTasks] = useState<any[]>([])
   const [executions, setExecutions] = useState<any[]>([])
   const [notifications, setNotifications] = useState<{ items: any[]; unread: number }>({ items: [], unread: 0 })
@@ -105,11 +136,11 @@ export default function AutomationPage() {
   const [taskFilter, setTaskFilter] = useState({ q: '', status: 'all', contentType: 'all' })
   const [historyFilter, setHistoryFilter] = useState({ taskId: 'all', status: 'all', from: '', to: '', q: '' })
 
-  async function load() {
-    setLoading(true)
-    setRefreshing(true)
+  async function load(quiet = false) {
+    const isLatest = latest()
+    if (!quiet) { setLoading(true); setRefreshing(true) }
     try {
-      const [taskRows, executionRows, notificationRows, accountRows, pageRows, folderRows, mediaRows, automationState] = await Promise.all([
+      const [taskRows, executionRows, notificationRows, accountRows, pageRows, folderRows, mediaRows, automationState, settings] = await Promise.all([
         api.automationTasks(),
         api.automationExecutions(),
         api.automationNotifications(),
@@ -117,8 +148,10 @@ export default function AutomationPage() {
         api.pages(),
         api.folders(),
         api.mediaFiles(),
-        api.automationState()
+        api.automationState(),
+        api.settings().catch(() => ({} as Record<string, string>))
       ])
+      if (!isLatest()) return
       setTasks(taskRows)
       setExecutions(executionRows)
       setNotifications(notificationRows)
@@ -127,17 +160,25 @@ export default function AutomationPage() {
       setFolders(folderRows)
       setMedia(mediaRows)
       setState(automationState)
-      if (!form.accountId && accountRows.length) setForm((f) => ({ ...f, accountId: accountRows[0].id }))
-      setError(null)
+      const zone = settings.timezone || DEFAULT_TIMEZONE
+      setDefaultZone(zone)
+      setForm((f) => f.accountId || !accountRows.length ? f : { ...f, timezone: zone, accountId: (accountRows.find((a) => a.connectionStatus === 'connected') || accountRows[0]).id })
+      setLoadError(null)
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED))
     } catch (e: any) {
-      setError(e?.message || 'Failed to load automation data.')
+      if (isLatest()) setLoadError(e?.message || 'Failed to load automation data.')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (isLatest()) { setLoading(false); setRefreshing(false) }
     }
   }
 
-  useEffect(() => { void load() }, [refreshKey])
+  useEffect(() => { void load() }, [refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Approvals and results arrive on their own while the page is open.
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden && !busy) void load(true) }, 10_000)
+    return () => clearInterval(timer)
+  }, [busy]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if ((location.state as any)?.notifications) {
@@ -162,9 +203,9 @@ export default function AutomationPage() {
   const filteredExecutions = useMemo(() => executions.filter((e) => {
     if (historyFilter.taskId !== 'all' && e.taskId !== historyFilter.taskId) return false
     if (historyFilter.status !== 'all' && e.status !== historyFilter.status) return false
-    if (historyFilter.q && !`${e.error || ''} ${e.task?.name || ''}`.toLowerCase().includes(historyFilter.q.toLowerCase())) return false
+    if (historyFilter.q && !`${e.error || ''} ${e.task?.name || ''} ${e.publishJob?.caption || ''} ${pageNames(e.publishJob?.items)}`.toLowerCase().includes(historyFilter.q.toLowerCase())) return false
     const when = new Date(e.scheduledFor)
-    if (historyFilter.from && when < new Date(historyFilter.from)) return false
+    if (historyFilter.from && when < new Date(`${historyFilter.from}T00:00:00`)) return false
     if (historyFilter.to && when > new Date(`${historyFilter.to}T23:59:59`)) return false
     return true
   }), [executions, historyFilter])
@@ -179,12 +220,13 @@ export default function AutomationPage() {
 
   function resetForm() {
     setEditingId(null)
-    setForm({ ...EMPTY_FORM, accountId: accounts[0]?.id || '' })
-    setError(null)
+    setForm((f) => ({ ...EMPTY_FORM, timezone: defaultZone, accountId: f.accountId || accounts[0]?.id || '' }))
   }
 
   function startEdit(task: any) {
+    const timezone = task.timezone || defaultZone
     setEditingId(task.id)
+    setFormMessage(null)
     setForm({
       name: task.name || '',
       description: task.description || '',
@@ -199,17 +241,17 @@ export default function AutomationPage() {
       scheduleType: task.scheduleType || 'one_time',
       recurrence: task.recurrence || 'daily',
       intervalMinutes: String(task.intervalMinutes || 60),
-      timezone: task.timezone || 'Asia/Phnom_Penh',
-      scheduledAt: toLocalInput(task.scheduledAt),
-      startAt: toLocalInput(task.startAt),
-      endAt: toLocalInput(task.endAt),
+      timezone,
+      scheduledAt: toZonedInput(task.scheduledAt, timezone),
+      startAt: toZonedInput(task.startAt, timezone),
+      endAt: toZonedInput(task.endAt, timezone),
       maxExecutions: task.maxExecutions ? String(task.maxExecutions) : '',
       retryCount: String(task.retryCount || 0),
       retryDelayMinutes: String(task.retryDelayMinutes || 5),
       requiresApproval: Boolean(task.requiresApproval),
       enabled: Boolean(task.enabled)
     })
-    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
+    document.getElementById('task-builder')?.scrollIntoView({ block: 'start' })
   }
 
   function togglePage(id: string) {
@@ -222,8 +264,7 @@ export default function AutomationPage() {
 
   async function submit() {
     setBusy('save')
-    setError(null)
-    setNotice(null)
+    setFormMessage(null)
     try {
       const payload = {
         ...form,
@@ -239,122 +280,162 @@ export default function AutomationPage() {
       }
       if (editingId) await api.updateAutomationTask(editingId, payload)
       else await api.createAutomationTask(payload)
-      setNotice(editingId ? 'Automation task updated.' : 'Automation task created.')
+      setFormMessage({ tone: 'success', text: editingId ? 'Automation task updated.' : 'Automation task created.' })
       resetForm()
       await load()
     } catch (e: any) {
-      setError(e?.message || 'Failed to save automation task.')
+      setFormMessage({ tone: 'danger', text: e?.message || 'Failed to save automation task.' })
     } finally {
       setBusy(null)
     }
   }
 
-  async function runAction(id: string, action: 'start' | 'pause' | 'resume' | 'stop') {
-    setBusy(`${action}:${id}`)
-    setError(null)
-    setNotice(null)
+  async function perform(key: string, run: () => Promise<Message | null>) {
+    setBusy(key)
+    setMessage(null)
+    let next: Message | null
     try {
-      await api.automationTaskAction(id, action)
-      setNotice(`Task ${action}ed.`)
-      await load()
+      next = await run()
     } catch (e: any) {
-      setError(e?.message || `Failed to ${action} task.`)
-    } finally {
-      setBusy(null)
+      next = { tone: 'danger', text: e?.message || 'That did not work.' }
     }
+    // Reload first, so the message is not lost behind it.
+    await load(true)
+    setMessage(next)
+    setBusy(null)
   }
 
-  async function deleteTask(id: string) {
-    if (!window.confirm('Delete this automation task? Its execution history will be removed.')) return
-    setBusy(`delete:${id}`)
-    try {
-      await api.deleteAutomationTask(id)
-      setNotice('Automation task deleted.')
-      if (editingId === id) resetForm()
-      await load()
-    } catch (e: any) {
-      setError(e?.message || 'Failed to delete task.')
-    } finally {
-      setBusy(null)
-    }
+  function runAction(task: any, action: TaskAction) {
+    if (action === 'stop' && !window.confirm(`Stop "${task.name}"? Runs that are waiting are cancelled. You can start the task again later.`)) return
+    void perform(`${action}:${task.id}`, async () => {
+      await api.automationTaskAction(task.id, action)
+      return { tone: 'success', text: ACTIONS[action].done }
+    })
   }
 
-  async function decide(task: any, execution: any, approve: boolean) {
-    setBusy(`${approve ? 'approve' : 'reject'}:${execution.id}`)
-    setError(null)
-    try {
-      if (approve) await api.approveAutomationExecution(task.id, execution.id)
-      else {
-        const reason = window.prompt('Reason for rejecting this automation run?')
-        if (!reason) return
-        await api.rejectAutomationExecution(task.id, execution.id, reason)
-      }
-      setNotice(approve ? 'Run approved. The scheduler will publish it using the existing publishing flow.' : 'Run rejected.')
-      await load()
-    } catch (e: any) {
-      setError(e?.message || 'Failed to update approval.')
-    } finally {
-      setBusy(null)
-    }
+  function deleteTask(task: any) {
+    if (!window.confirm(`Delete "${task.name}" and its run history? Posts already on Facebook stay there.`)) return
+    void perform(`delete:${task.id}`, async () => {
+      await api.deleteAutomationTask(task.id)
+      if (editingId === task.id) resetForm()
+      return { tone: 'success', text: 'Automation task deleted.' }
+    })
+  }
+
+  function approve(task: any, execution: any) {
+    void perform(`approve:${execution.id}`, async () => {
+      await api.approveAutomationExecution(task.id, execution.id)
+      return { tone: 'success', text: 'Run approved. The scheduler will publish it within a few seconds.' }
+    })
+  }
+
+  function reject(task: any, execution: any, reason: string) {
+    void perform(`reject:${execution.id}`, async () => {
+      await api.rejectAutomationExecution(task.id, execution.id, reason)
+      setRejecting(null)
+      return { tone: 'success', text: 'Run rejected. Nothing was published.' }
+    })
   }
 
   async function markRead(id: string) {
-    try { await api.markAutomationNotificationRead(id); await load() } catch (e: any) { setError(e?.message || 'Failed to mark notification read.') }
+    try { await api.markAutomationNotificationRead(id); await load(true) } catch (e: any) { setMessage({ tone: 'danger', text: e?.message || 'Failed to mark notification read.' }) }
   }
 
   async function markAllRead() {
-    try { await api.markAllAutomationNotificationsRead(); setNotice('All notifications marked as read.'); await load() } catch (e: any) { setError(e?.message || 'Failed to mark notifications read.') }
+    try { await api.markAllAutomationNotificationsRead(); await load(true) } catch (e: any) { setMessage({ tone: 'danger', text: e?.message || 'Failed to mark notifications read.' }) }
   }
 
-  async function runDue() {
-    setBusy('run')
-    try {
+  function runDue() {
+    void perform('run', async () => {
       const result = await api.runAutomationNow()
-      setNotice(`Automation tick complete: ${result.prepared || 0} task(s) prepared, ${result.automation?.recovered || 0} recovered.`)
-      await load()
-    } catch (e: any) {
-      setError(e?.message || 'Automation tick failed.')
-    } finally { setBusy(null) }
+      return { tone: 'success', text: `Checked for due tasks. ${result.prepared || 0} prepared.` }
+    })
+  }
+
+  const waiting = tasks.flatMap((t) => (t.executions || []).filter((x: any) => x.status === 'pending_approval').map((x: any) => ({ task: t, run: x })))
+  const dirty = Boolean(editingId || form.name || form.caption || form.mediaIds.length || form.pageIds.length)
+
+  function renderApproval(task: any, run: any) {
+    const job = run.publishJob
+    return (
+      <div className="mt-3 space-y-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4" data-testid="automation-approval">
+        <p className="text-sm font-medium">Approval requested. Nothing has been published yet.</p>
+        {job ? (
+          <div className="flex flex-wrap gap-4">
+            <div className="flex gap-2">
+              {(job.media || []).slice(0, 4).map(({ media: m }: any) => m && (
+                m.mediaType === 'image'
+                  ? <img key={m.id} src={api.mediaFileContentUrl(m.id)} alt={m.filename} title={m.filename} className="h-24 w-24 rounded-md border bg-muted object-cover" />
+                  : <div key={m.id} title={m.filename} className="flex h-24 w-24 flex-col items-center justify-center gap-1 rounded-md border bg-muted p-1 text-muted-foreground"><FileVideo2 className="h-6 w-6" /><span className="w-full truncate text-center text-[11px]">{m.filename}</span></div>
+              ))}
+              {(job.media || []).length > 4 && <span className="self-center text-xs text-muted-foreground">+{job.media.length - 4} more</span>}
+            </div>
+            <dl className="grid min-w-[240px] flex-1 grid-cols-[auto_1fr] content-start gap-x-3 gap-y-1 text-sm">
+              <dt className="text-muted-foreground">Pages</dt><dd>{pageNames(job.items)}</dd>
+              <dt className="text-muted-foreground">Caption</dt><dd className="whitespace-pre-wrap">{job.caption || 'No caption'}</dd>
+              {job.hashtags && <><dt className="text-muted-foreground">Hashtags</dt><dd>{job.hashtags}</dd></>}
+              <dt className="text-muted-foreground">Due</dt><dd>{formatDateTime(run.scheduledFor)}</dd>
+            </dl>
+          </div>
+        ) : <p className="text-sm text-muted-foreground">The content for this run could not be loaded.</p>}
+        {task.status === 'paused' && <p className="text-xs text-warning-text">Resume this task before you approve its run.</p>}
+        {rejecting?.id === run.id ? (
+          <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (rejecting?.reason.trim()) reject(task, run, rejecting.reason.trim()) }}>
+            <label className="min-w-[240px] flex-1 text-sm"><span className="text-muted-foreground">Why are you rejecting it?</span>
+              <Input autoFocus className="mt-1" data-testid="automation-reject-reason" value={rejecting?.reason || ''} onChange={(e) => setRejecting({ id: run.id, reason: e.target.value })} />
+            </label>
+            <Button type="submit" variant="destructive" disabled={!!busy || !rejecting?.reason.trim()} data-testid="automation-reject-confirm">Reject run</Button>
+            <Button type="button" variant="ghost" onClick={() => setRejecting(null)}>Keep it</Button>
+          </form>
+        ) : (
+          <div className="flex gap-2">
+            <Button size="sm" variant="success" onClick={() => approve(task, run)} disabled={!!busy || !job || task.status === 'paused'} data-testid="automation-approve"><CheckCircle2 className="h-3.5 w-3.5" />Approve and publish</Button>
+            <Button size="sm" variant="outline" onClick={() => setRejecting({ id: run.id, reason: '' })} disabled={!!busy} data-testid="automation-reject"><XCircle className="h-3.5 w-3.5" />Reject</Button>
+          </div>
+        )}
+      </div>
+    )
   }
 
   return (
     <div className="space-y-6" data-testid="automation-page">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="page-title">Automation Dashboard</h2>
-          <p className="page-subtitle">Build safe publishing tasks, review approvals, and inspect every execution.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void load()} disabled={loading} data-testid="automation-refresh">
-            <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} /> Refresh
-          </Button>
-          <Button variant="secondary" onClick={() => void runDue()} disabled={busy === 'run'} data-testid="automation-run-due">
-            <Bot className="h-4 w-4 mr-2" /> Run due tasks
-          </Button>
-        </div>
-      </div>
+      <PageHeader title="Automation Dashboard" subtitle="Build safe publishing tasks, review approvals, and inspect every execution.">
+        <Button variant="outline" onClick={() => void load()} disabled={loading} data-testid="automation-refresh">
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Refresh
+        </Button>
+        <Button variant="secondary" onClick={runDue} disabled={!!busy} data-testid="automation-run-due">
+          <Bot className="h-4 w-4" />{busy === 'run' ? 'Running...' : 'Run due tasks'}
+        </Button>
+      </PageHeader>
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400" data-testid="automation-error">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400" data-testid="automation-notice">{notice}</div>}
-
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {[
-          { label: 'Active', value: counts.active, tone: 'success' as const },
-          { label: 'Paused', value: counts.paused, tone: 'warning' as const },
-          { label: 'Awaiting approval', value: counts.approval, tone: 'warning' as const },
-          { label: 'Failed', value: counts.failed, tone: 'danger' as const },
-          { label: 'Completed', value: counts.completed, tone: 'primary' as const }
-        ].map((s) => (
-          <Card key={s.label} data-testid={`automation-stat-${s.label.toLowerCase().replace(/\s+/g, '-')}`}>
-            <CardContent className="p-4">
-              <div className="text-2xl font-semibold">{s.value}</div>
-              <div className="text-xs text-muted-foreground">{s.label}</div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+      {loadError && <Notice tone="danger" data-testid="automation-error">{loadError}</Notice>}
+      {message && <Notice tone={message.tone} data-testid="automation-notice" onDismiss={() => setMessage(null)}>{message.text}</Notice>}
 
       <Card>
+        <CardContent className="grid grid-cols-2 gap-y-4 p-0 sm:grid-cols-5 sm:divide-x">
+          {[
+            { label: 'Active', value: counts.active },
+            { label: 'Paused', value: counts.paused },
+            { label: 'Awaiting approval', value: counts.approval, alert: 'text-warning-text' },
+            { label: 'Failed', value: counts.failed, alert: 'text-danger-text' },
+            { label: 'Completed', value: counts.completed }
+          ].map((s) => (
+            <div key={s.label} className="px-5 py-4" data-testid={`automation-stat-${s.label.toLowerCase().replace(/\s+/g, '-')}`}>
+              <div className={`text-2xl font-semibold tabular-nums ${s.value && s.alert ? s.alert : ''}`}>{formatNumber(s.value)}</div>
+              <div className="text-xs text-muted-foreground">{s.label}</div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      {waiting.length > 0 && (
+        <Notice tone="warning">
+          {waiting.length === 1 ? `"${waiting[0].task.name}" is` : `${waiting.length} runs are`} waiting for your approval.{' '}
+          <button type="button" className="font-medium text-info-text hover:underline" onClick={() => document.getElementById(`task-${waiting[0].task.id}`)?.scrollIntoView({ block: 'center' })}>Review now</button>
+        </Notice>
+      )}
+
+      <Card id="task-builder" className="scroll-mt-4">
         <CardHeader>
           <CardTitle>{editingId ? 'Edit automation task' : 'Task Builder'}</CardTitle>
           <CardDescription>Define exactly what should publish, when, and whether a person must approve it first.</CardDescription>
@@ -363,17 +444,17 @@ export default function AutomationPage() {
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             <label className="text-sm"><span className="text-muted-foreground">Task name</span><Input data-testid="automation-task-name" className="mt-1" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Weekly recap" /></label>
             <label className="text-sm"><span className="text-muted-foreground">Connected account</span>
-              <select className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-account" value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value, pageIds: [] })}>
+              <Select className="mt-1" data-testid="automation-account" value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value, pageIds: [] })}>
                 <option value="">Select account</option>
                 {accounts.map((a) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
-              </select>
+              </Select>
             </label>
             <label className="text-sm"><span className="text-muted-foreground">Publishing type</span>
-              <select className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-content-type" value={form.contentType} onChange={(e) => setForm({ ...form, contentType: e.target.value, mediaIds: [] })}>
+              <Select className="mt-1" data-testid="automation-content-type" value={form.contentType} onChange={(e) => setForm({ ...form, contentType: e.target.value, mediaIds: [] })}>
                 <option value="picture">Picture post</option>
                 <option value="reel">Reel</option>
                 <option value="story">Story (manual workflow only)</option>
-              </select>
+              </Select>
             </label>
           </div>
 
@@ -381,7 +462,7 @@ export default function AutomationPage() {
             <div className="mb-2 text-sm text-muted-foreground">Authorized Pages</div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="automation-pages">
               {accountPages.map((p) => (
-                <label key={p.id} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+                <label key={p.id} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-accent/40">
                   <input type="checkbox" data-testid={`automation-page-${p.id}`} checked={form.pageIds.includes(p.id)} onChange={() => togglePage(p.id)} />
                   <span className="truncate">{p.pageName}</span>
                 </label>
@@ -398,10 +479,10 @@ export default function AutomationPage() {
                 <label className="flex items-center gap-2"><input type="radio" data-testid="automation-media-folder" checked={form.mediaSelection === 'folder'} onChange={() => setForm({ ...form, mediaSelection: 'folder' })} /> Media folder</label>
               </div>
               {form.mediaSelection === 'folder' ? (
-                <select className="mt-2 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-media-folder" value={form.mediaFolderId} onChange={(e) => setForm({ ...form, mediaFolderId: e.target.value })}>
+                <Select className="mt-2" data-testid="automation-media-folder" value={form.mediaFolderId} onChange={(e) => setForm({ ...form, mediaFolderId: e.target.value })}>
                   <option value="">Select folder</option>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.folderName}</option>)}
-                </select>
+                </Select>
               ) : (
                 <div className="mt-2 grid max-h-44 gap-2 overflow-auto rounded-md border p-2 sm:grid-cols-2" data-testid="automation-media-list">
                   {visibleMedia.map((m) => (
@@ -416,17 +497,17 @@ export default function AutomationPage() {
               {form.mediaSelection === 'folder' && <p className="mt-1 text-xs text-muted-foreground">{folderMedia.length} eligible file(s) in this folder.</p>}
             </div>
             <div className="space-y-3">
-              <label className="block text-sm"><span className="text-muted-foreground">Caption</span><textarea className="mt-1 min-h-[76px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" data-testid="automation-caption" value={form.caption} onChange={(e) => setForm({ ...form, caption: e.target.value })} /></label>
+              <label className="block text-sm"><span className="text-muted-foreground">Caption</span><Textarea className="mt-1 min-h-[76px]" data-testid="automation-caption" value={form.caption} onChange={(e) => setForm({ ...form, caption: e.target.value })} /></label>
               <label className="block text-sm"><span className="text-muted-foreground">Hashtags</span><Input data-testid="automation-hashtags" className="mt-1" value={form.hashtags} onChange={(e) => setForm({ ...form, hashtags: e.target.value })} placeholder="#superreel" /></label>
             </div>
           </div>
 
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <label className="text-sm"><span className="text-muted-foreground">Schedule</span>
-              <select className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-schedule-type" value={form.scheduleType} onChange={(e) => setForm({ ...form, scheduleType: e.target.value as any })}>
+              <Select className="mt-1" data-testid="automation-schedule-type" value={form.scheduleType} onChange={(e) => setForm({ ...form, scheduleType: e.target.value as any })}>
                 <option value="one_time">One time</option>
                 <option value="recurring">Recurring</option>
-              </select>
+              </Select>
             </label>
             {form.scheduleType === 'one_time' ? (
               <label className="text-sm"><span className="text-muted-foreground">Run at</span><Input data-testid="automation-scheduled-at" className="mt-1" type="datetime-local" value={form.scheduledAt} onChange={(e) => setForm({ ...form, scheduledAt: e.target.value })} /></label>
@@ -434,30 +515,37 @@ export default function AutomationPage() {
               <>
                 <label className="text-sm"><span className="text-muted-foreground">Start at</span><Input data-testid="automation-start-at" className="mt-1" type="datetime-local" value={form.startAt} onChange={(e) => setForm({ ...form, startAt: e.target.value })} /></label>
                 <label className="text-sm"><span className="text-muted-foreground">Recurrence</span>
-                  <select className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-recurrence" value={form.recurrence} onChange={(e) => setForm({ ...form, recurrence: e.target.value })}>
+                  <Select className="mt-1" data-testid="automation-recurrence" value={form.recurrence} onChange={(e) => setForm({ ...form, recurrence: e.target.value })}>
                     <option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom interval</option>
-                  </select>
+                  </Select>
                 </label>
                 {form.recurrence === 'custom' && <label className="text-sm"><span className="text-muted-foreground">Every (minutes)</span><Input data-testid="automation-interval" className="mt-1" type="number" min={1} value={form.intervalMinutes} onChange={(e) => setForm({ ...form, intervalMinutes: e.target.value })} /></label>}
               </>
             )}
-            <label className="text-sm"><span className="text-muted-foreground">Timezone</span><Input data-testid="automation-timezone" className="mt-1" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>
+            <label className="text-sm"><span className="text-muted-foreground">Timezone</span>
+              <Select data-testid="automation-timezone" className="mt-1" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
+                {timezoneOptions(form.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+              </Select>
+            </label>
             <label className="text-sm"><span className="text-muted-foreground">End at (optional)</span><Input data-testid="automation-end-at" className="mt-1" type="datetime-local" value={form.endAt} onChange={(e) => setForm({ ...form, endAt: e.target.value })} /></label>
             <label className="text-sm"><span className="text-muted-foreground">Max runs (optional)</span><Input data-testid="automation-max-executions" className="mt-1" type="number" min={1} value={form.maxExecutions} onChange={(e) => setForm({ ...form, maxExecutions: e.target.value })} /></label>
             <label className="text-sm"><span className="text-muted-foreground">Retries</span><Input data-testid="automation-retry-count" className="mt-1" type="number" min={0} max={10} value={form.retryCount} onChange={(e) => setForm({ ...form, retryCount: e.target.value })} /></label>
             <label className="text-sm"><span className="text-muted-foreground">Retry delay (minutes)</span><Input data-testid="automation-retry-delay" className="mt-1" type="number" min={1} value={form.retryDelayMinutes} onChange={(e) => setForm({ ...form, retryDelayMinutes: e.target.value })} /></label>
           </div>
 
+          <ZonedTimeHint value={form.scheduleType === 'one_time' ? form.scheduledAt : form.startAt} timezone={form.timezone} verb={form.scheduleType === 'one_time' ? 'Runs' : 'First run'} />
+
           <div className="flex flex-wrap items-center gap-5 text-sm">
             <label className="flex items-center gap-2"><input type="checkbox" data-testid="automation-requires-approval" checked={form.requiresApproval} onChange={(e) => setForm({ ...form, requiresApproval: e.target.checked })} /> Require approval before publishing</label>
             <label className="flex items-center gap-2"><input type="checkbox" data-testid="automation-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Enabled</label>
           </div>
-          {form.contentType === 'story' && <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">Official Page Story publishing is unsupported. Story tasks will always require a manual browser workflow and will never report a fake publish.</p>}
+          {form.contentType === 'story' && <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-warning-text">Official Page Story publishing is unsupported. Story tasks will always require a manual browser workflow and will never report a fake publish.</p>}
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button data-testid="automation-save" onClick={() => void submit()} disabled={busy === 'save'}>{busy === 'save' ? 'Saving...' : editingId ? 'Save changes' : 'Create task'}</Button>
-            {(editingId || form.name || form.pageIds.length) && <Button variant="outline" onClick={resetForm}>Cancel edit</Button>}
+            {dirty && <Button variant="ghost" onClick={() => { resetForm(); setFormMessage(null) }}>{editingId ? 'Cancel edit' : 'Clear form'}</Button>}
           </div>
+          {formMessage && <Notice tone={formMessage.tone} data-testid="automation-form-message" onDismiss={() => setFormMessage(null)}>{formMessage.text}</Notice>}
         </CardContent>
       </Card>
 
@@ -469,53 +557,52 @@ export default function AutomationPage() {
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
             <Input data-testid="automation-task-search" className="max-w-xs" placeholder="Search tasks" value={taskFilter.q} onChange={(e) => setTaskFilter({ ...taskFilter, q: e.target.value })} />
-            <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-task-status-filter" value={taskFilter.status} onChange={(e) => setTaskFilter({ ...taskFilter, status: e.target.value })}>
+            <Select className="w-auto" data-testid="automation-task-status-filter" value={taskFilter.status} onChange={(e) => setTaskFilter({ ...taskFilter, status: e.target.value })}>
               <option value="all">All statuses</option>
-              {['active', 'paused', 'pending_approval', 'completed', 'failed', 'stopped'].map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-task-type-filter" value={taskFilter.contentType} onChange={(e) => setTaskFilter({ ...taskFilter, contentType: e.target.value })}>
+              {['active', 'paused', 'pending_approval', 'completed', 'failed', 'stopped'].map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            </Select>
+            <Select className="w-auto" data-testid="automation-task-type-filter" value={taskFilter.contentType} onChange={(e) => setTaskFilter({ ...taskFilter, contentType: e.target.value })}>
               <option value="all">All types</option><option value="picture">Picture</option><option value="reel">Reel</option><option value="story">Story</option>
-            </select>
+            </Select>
           </div>
-          {filteredTasks.length === 0 ? <EmptyState title="No automation tasks" description="Create a task above to get started." /> : (
+          {filteredTasks.length === 0 ? (tasks.length ? <EmptyState title="No matching tasks" description="Change the search or filters to see more." /> : <EmptyState title="No automation tasks" description="Create a task above to get started." />) : (
             <div className="space-y-3">
               {filteredTasks.map((t) => {
                 const pending = (t.executions || []).find((x: any) => x.status === 'pending_approval')
+                const last = (t.executions || []).find((x: any) => ['published', 'failed'].includes(x.status))
+                const openRun = (t.executions || []).some((x: any) => OPEN_RUN.includes(x.status))
+                const runs = t.executedCount || 0
                 return (
-                  <div key={t.id} className="rounded-lg border p-4" data-testid="automation-task">
+                  <div key={t.id} id={`task-${t.id}`} className="rounded-lg border p-4" data-testid="automation-task">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium">{t.name}</span>
-                          <Badge tone={statusTone(t.status)}>{t.status}</Badge>
+                          <Badge tone={statusTone(t.status)}>{statusLabel(t.status)}</Badge>
                           <Badge tone="muted">{t.contentType}</Badge>
-                          {t.requiresApproval && <Badge tone="warning">approval required</Badge>}
+                          {t.requiresApproval && <Badge tone="muted">needs approval</Badge>}
                         </div>
                         <div className="mt-1 text-xs text-muted-foreground">
-                          {t.account?.accountName || 'No account'} · {t.pages?.length || 0} Page(s) · next {formatDateTime(t.nextRunAt)} · {t.executedCount || 0} run(s)
+                          {[
+                            t.account?.accountName || 'No account',
+                            pageNames(t.pages),
+                            t.nextRunAt && ['active', 'paused'].includes(t.status) ? `next run ${formatDateTime(t.nextRunAt)}` : null,
+                            `${runs} successful run${runs === 1 ? '' : 's'}`,
+                            last && outcome(last) ? `last run: ${outcome(last)}` : null
+                          ].filter(Boolean).join(' · ')}
                         </div>
-                        {t.lastError && <div className="mt-1 text-xs text-red-400">{t.lastError}</div>}
+                        {t.lastError && <div className={`mt-1 text-xs ${t.status === 'failed' ? 'text-danger-text' : 'text-muted-foreground'}`}>{t.lastError}</div>}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button size="sm" variant="outline" onClick={() => startEdit(t)} data-testid="automation-edit-task">Edit</Button>
-                        <Button size="sm" variant="outline" onClick={() => void runAction(t.id, 'start')} disabled={busy === `start:${t.id}`} data-testid="automation-start-task"><Play className="h-3.5 w-3.5 mr-1" />Start</Button>
-                        <Button size="sm" variant="outline" onClick={() => void runAction(t.id, 'pause')} disabled={busy === `pause:${t.id}`} data-testid="automation-pause-task"><Pause className="h-3.5 w-3.5 mr-1" />Pause</Button>
-                        <Button size="sm" variant="outline" onClick={() => void runAction(t.id, 'resume')} disabled={busy === `resume:${t.id}`} data-testid="automation-resume-task"><RotateCcw className="h-3.5 w-3.5 mr-1" />Resume</Button>
-                        <Button size="sm" variant="outline" onClick={() => void runAction(t.id, 'stop')} disabled={busy === `stop:${t.id}`} data-testid="automation-stop-task"><Square className="h-3.5 w-3.5 mr-1" />Stop</Button>
-                        <Button size="sm" variant="destructive" onClick={() => void deleteTask(t.id)} disabled={busy === `delete:${t.id}`} data-testid="automation-delete-task"><Trash2 className="h-3.5 w-3.5 mr-1" />Delete</Button>
+                        <Button size="sm" variant="outline" onClick={() => startEdit(t)} disabled={!!busy || openRun} title={pending ? 'Approve or reject the waiting run before you edit' : openRun ? 'Wait for the current run to finish, or pause the task' : undefined} data-testid="automation-edit-task">Edit</Button>
+                        {actionsFor(t).map((action) => {
+                          const { label, icon: Icon } = ACTIONS[action]
+                          return <Button key={action} size="sm" variant="outline" onClick={() => runAction(t, action)} disabled={!!busy} data-testid={`automation-${action}-task`}><Icon className="h-3.5 w-3.5" />{label}</Button>
+                        })}
+                        <Button size="sm" variant="ghost" onClick={() => deleteTask(t)} disabled={!!busy} data-testid="automation-delete-task"><Trash2 className="h-3.5 w-3.5" />Delete</Button>
                       </div>
                     </div>
-                    {pending && (
-                      <div className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-sm"><Clock3 className="mr-2 inline h-4 w-4" />Approval requested for run {pending.attempt}. No publish has happened yet.</div>
-                          <div className="flex gap-2">
-                            <Button size="sm" variant="success" onClick={() => void decide(t, pending, true)} disabled={busy === `approve:${pending.id}`} data-testid="automation-approve"><CheckCircle2 className="h-3.5 w-3.5 mr-1" />Approve</Button>
-                            <Button size="sm" variant="destructive" onClick={() => void decide(t, pending, false)} disabled={busy === `reject:${pending.id}`} data-testid="automation-reject"><XCircle className="h-3.5 w-3.5 mr-1" />Reject</Button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                    {pending && renderApproval(t, pending)}
                   </div>
                 )
               })}
@@ -528,29 +615,33 @@ export default function AutomationPage() {
         <CardHeader><CardTitle>Execution history</CardTitle><CardDescription>Only genuine publishing results are shown as published.</CardDescription></CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-history-task" value={historyFilter.taskId} onChange={(e) => setHistoryFilter({ ...historyFilter, taskId: e.target.value })}>
+            <Select className="w-auto" data-testid="automation-history-task" value={historyFilter.taskId} onChange={(e) => setHistoryFilter({ ...historyFilter, taskId: e.target.value })}>
               <option value="all">All tasks</option>
               {tasks.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-            <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" data-testid="automation-history-status" value={historyFilter.status} onChange={(e) => setHistoryFilter({ ...historyFilter, status: e.target.value })}>
+            </Select>
+            <Select className="w-auto" data-testid="automation-history-status" value={historyFilter.status} onChange={(e) => setHistoryFilter({ ...historyFilter, status: e.target.value })}>
               <option value="all">All statuses</option>
-              {['published', 'failed', 'pending_approval', 'approved', 'running', 'rejected', 'cancelled', 'requires_manual_action'].map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <Input type="date" data-testid="automation-history-from" value={historyFilter.from} onChange={(e) => setHistoryFilter({ ...historyFilter, from: e.target.value })} />
-            <Input type="date" data-testid="automation-history-to" value={historyFilter.to} onChange={(e) => setHistoryFilter({ ...historyFilter, to: e.target.value })} />
+              {['published', 'failed', 'pending_approval', 'approved', 'running', 'rejected', 'cancelled', 'requires_manual_action'].map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            </Select>
+            <Input type="date" aria-label="From date" className="w-auto" data-testid="automation-history-from" value={historyFilter.from} onChange={(e) => setHistoryFilter({ ...historyFilter, from: e.target.value })} />
+            <Input type="date" aria-label="To date" className="w-auto" data-testid="automation-history-to" value={historyFilter.to} onChange={(e) => setHistoryFilter({ ...historyFilter, to: e.target.value })} />
             <Input data-testid="automation-history-search" className="max-w-xs" placeholder="Search executions" value={historyFilter.q} onChange={(e) => setHistoryFilter({ ...historyFilter, q: e.target.value })} />
           </div>
-          {filteredExecutions.length === 0 ? <EmptyState title="No executions" description="Task runs and genuine publish results will appear here." /> : (
-            <div className="space-y-2">
+          {filteredExecutions.length === 0 ? <EmptyState title="No executions" description={executions.length ? 'No runs match these filters.' : 'Task runs and genuine publish results will appear here.'} /> : (
+            <div className="divide-y">
               {filteredExecutions.map((x) => (
-                <div key={x.id} className="rounded-lg border px-4 py-3 text-sm" data-testid="automation-execution">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span>{x.task?.name || 'Task'} · attempt {x.attempt}</span>
-                    <Badge tone={statusTone(x.status)}>{x.status}</Badge>
+                <div key={x.id} className="space-y-2 py-3 text-sm first:pt-0 last:pb-0" data-testid="automation-execution">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{x.task?.name || 'Task'}</span>
+                    <Badge tone={statusTone(x.status)}>{statusLabel(x.status)}</Badge>
+                    {outcome(x) && <span className="text-xs">{outcome(x)}</span>}
                   </div>
-                  <div className="text-xs text-muted-foreground">{formatDateTime(x.scheduledFor)} · {x.contentType || '-'} · {x.approvalStatus || 'not_required'}</div>
-                  {x.error && <div className="text-xs text-red-400">{x.error}</div>}
-                  {x.result && <details className="mt-1 text-xs"><summary className="cursor-pointer text-muted-foreground">Result</summary><pre className="mt-1 overflow-auto whitespace-pre-wrap">{x.result}</pre></details>}
+                  <div className="text-xs text-muted-foreground">
+                    {[formatDateTime(x.scheduledFor), x.contentType, `attempt ${x.attempt}`, x.approvalStatus && x.approvalStatus !== 'not_required' ? `approval: ${statusLabel(x.approvalStatus)}` : null].filter(Boolean).join(' · ')}
+                  </div>
+                  {x.publishJob?.items?.length > 0 && ['published', 'failed'].includes(x.status)
+                    ? <PublishItems jobId={x.publishJob.id} items={x.publishJob.items} onChanged={() => void load(true)} onError={(text) => setMessage({ tone: 'danger', text })} />
+                    : (x.error || x.rejectedReason) && <div className={`text-xs ${x.status === 'failed' ? 'text-danger-text' : 'text-muted-foreground'}`}>{x.error || x.rejectedReason}</div>}
                 </div>
               ))}
             </div>
@@ -558,20 +649,20 @@ export default function AutomationPage() {
         </CardContent>
       </Card>
 
-      <Card id="notifications">
+      <Card id="notifications" className="scroll-mt-4">
         <CardHeader>
           <div className="flex items-center justify-between">
-            <div><CardTitle>Notifications</CardTitle><CardDescription>{notifications.unread} unread event(s), deduplicated by task and run.</CardDescription></div>
-            <Button variant="outline" size="sm" onClick={() => void markAllRead()} data-testid="automation-mark-all-read">Mark all read</Button>
+            <div><CardTitle>Notifications</CardTitle><CardDescription>{notifications.unread ? `${notifications.unread} unread` : 'All read'}</CardDescription></div>
+            <Button variant="outline" size="sm" onClick={() => void markAllRead()} disabled={!notifications.unread} data-testid="automation-mark-all-read">Mark all read</Button>
           </div>
         </CardHeader>
         <CardContent>
           {notifications.items.length === 0 ? <EmptyState title="No notifications" description="Automation events will appear here." /> : (
-            <div className="space-y-2">
+            <div className="max-h-[480px] divide-y overflow-auto">
               {notifications.items.map((n) => (
-                <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3" data-testid="automation-notification">
+                <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-3" data-testid="automation-notification">
                   <div className="flex items-start gap-3">
-                    <Badge tone={notificationTone(n.type)}>{n.type}</Badge>
+                    <Badge tone={notificationTone(n.type)}>{statusLabel(n.type)}</Badge>
                     <div><div className="text-sm font-medium">{n.title}</div><div className="text-xs text-muted-foreground">{n.message}</div><div className="text-[11px] text-muted-foreground">{formatDateTime(n.createdAt)}</div></div>
                   </div>
                   {n.status === 'unread' && <Button size="sm" variant="ghost" onClick={() => void markRead(n.id)} data-testid="automation-mark-read">Mark read</Button>}
