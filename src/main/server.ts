@@ -7,6 +7,9 @@ import { ensureDefaultFolders } from './services/mediaService'
 import { logAudit } from './services/auditService'
 import { initializeBrowserService, closeAllSessions } from './services/browserService'
 import { recoverScheduledJobsOnStartup, startScheduler, stopSchedulerGracefully } from './services/schedulerService'
+import { drainPublishing, resumePublishing } from './services/publishService'
+import { loadSavedMetaCredentials } from './services/metaCredentialsService'
+import { guardHostAndOrigin, requireApiToken } from './apiSecurity'
 import { getRuntimePaths } from './runtimePaths'
 import fs from 'fs'
 import path from 'path'
@@ -28,8 +31,12 @@ async function listen(app: express.Express, port: number): Promise<Server> {
 export async function startBackend(): Promise<number> {
   if (server && activePort) return activePort
 
+  resumePublishing()
   const app = express()
-  app.use(cors({ origin: true, credentials: false }))
+  app.disable('x-powered-by')
+  app.use(guardHostAndOrigin)
+  app.use(cors({ origin: true, credentials: false })) // Only origins that passed the guard get here.
+  app.use('/api', (req, res, next) => requireApiToken(req, res, next))
   app.use(express.json({ limit: '150mb' }))
 
   // Basic request log (no secrets)
@@ -88,6 +95,7 @@ export async function startBackend(): Promise<number> {
     console.log('[backend] data dir:', runtime.dataDir)
     const db = await initializeDatabase()
     await db.$queryRaw`SELECT 1`
+    await loadSavedMetaCredentials().catch((e) => console.error('[meta] saved credentials could not be read', e?.message || e))
     await ensureDefaultFolders()
     await initializeBrowserService()
     const recovered = await recoverScheduledJobsOnStartup().catch((e) => { console.error('[scheduler] recovery error', e); return { recovered: 0, automationRecovered: 0 } as any })
@@ -104,7 +112,11 @@ export async function startBackend(): Promise<number> {
 }
 
 export async function stopBackend(): Promise<void> {
-  await stopSchedulerGracefully().catch(() => undefined)
+  // Let the Page being uploaded finish, so its result is recorded and it is never posted twice.
+  await Promise.all([
+    drainPublishing().catch(() => undefined),
+    stopSchedulerGracefully(60_000).catch(() => undefined)
+  ])
   await closeAllSessions().catch(() => undefined)
   if (server) {
     const current = server

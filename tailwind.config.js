@@ -4,6 +4,8 @@ export default {
   content: ['./src/renderer/index.html', './src/renderer/src/**/*.{ts,tsx}'],
   theme: {
     extend: {
+      // The window can be 1200px wide, so two columns must already fit there.
+      screens: { xl: '1160px' },
       colors: {
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
@@ -39,7 +41,12 @@ export default {
           foreground: 'hsl(var(--card-foreground))'
         },
         success: 'hsl(var(--success))',
-        warning: 'hsl(var(--warning))'
+        warning: 'hsl(var(--warning))',
+        'success-text': 'hsl(var(--success-text))',
+        'warning-text': 'hsl(var(--warning-text))',
+        'danger-text': 'hsl(var(--danger-text))',
+        'info-text': 'hsl(var(--info-text))',
+        'reel-text': 'hsl(var(--reel-text))'
       },
       borderRadius: {
         lg: 'var(--radius)',

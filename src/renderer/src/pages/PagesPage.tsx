@@ -7,7 +7,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/field'
 import { EmptyState } from '@/components/EmptyState'
+import { Avatar } from '@/components/ui/avatar'
+import { Notice } from '@/components/ui/notice'
+import { PageHeader } from '@/components/PageHeader'
+import { useLatest } from '@/hooks/useLatest'
 import { statusTone } from '@/lib/utils'
 
 export default function PagesPage() {
@@ -22,21 +27,24 @@ export default function PagesPage() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const latest = useLatest()
 
   async function load() {
+    const isLatest = latest()
     setLoading(true)
-    setError(null)
     setRefreshing(true)
     try {
       const [p, a, s] = await Promise.all([api.pages(), api.accounts(), api.selectedPages()])
+      if (!isLatest()) return
       setPages(p)
       setAccounts(a)
       setSelected(s)
+      setLoadError(null)
     } catch (e: any) {
-      setError(e.message || 'Failed to load pages')
+      if (isLatest()) setLoadError(e.message || 'Failed to load pages')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (isLatest()) { setLoading(false); setRefreshing(false) }
     }
   }
 
@@ -49,11 +57,13 @@ export default function PagesPage() {
   }), [pages, accountFilter, q])
 
   async function toggle(id: string) {
+    const before = selected
     const next = selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id]
+    setSelected(next) // Before saving, so a quick second click builds on this one.
     try {
-      const saved = await api.setSelectedPages(next)
-      setSelected(saved)
+      await api.setSelectedPages(next)
     } catch (e: any) {
+      setSelected(before)
       setError(e.message || 'Failed to save selection')
     }
   }
@@ -85,8 +95,8 @@ export default function PagesPage() {
       setNotice(`Refreshed authorized Pages: ${total} total across ${connected.length} account(s).`)
       await load()
     } catch (e: any) {
-      setError(e.message || 'Failed to refresh Pages')
       await load()
+      setError(e.message || 'Failed to refresh Pages')
     } finally {
       setBusy(false)
     }
@@ -94,21 +104,15 @@ export default function PagesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h2 className="page-title">Facebook Pages</h2>
-          <p className="page-subtitle">Synced from authorized accounts. Select one or more Pages for publishing workflows.</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={load}><RefreshCw className="h-4 w-4 mr-2" />Refresh</Button>
-          <Button variant="outline" onClick={syncAll} disabled={busy}>
-            <RefreshCw className={`h-4 w-4 mr-2 ${busy ? 'animate-spin' : ''}`} />{busy ? 'Refreshing...' : 'Refresh from Meta'}
-          </Button>
-        </div>
-      </div>
+      <PageHeader title="Facebook Pages" subtitle="Synced from authorized accounts. Select one or more Pages for publishing workflows.">
+        <Button variant="outline" onClick={syncAll} disabled={busy}>
+          <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />{busy ? 'Syncing...' : 'Sync from Meta'}
+        </Button>
+      </PageHeader>
 
-      {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{notice}</div>}
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {error && <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice(null)}>{notice}</Notice>}
 
       <Card className={selected.length ? 'border-primary/30 bg-primary/5' : ''}>
         <CardContent className="p-4 flex flex-wrap items-center gap-3">
@@ -128,7 +132,7 @@ export default function PagesPage() {
             </>
           )}
           {selected.length === 0 && (
-            <p className="text-xs text-muted-foreground">Selection is shared with Reels, Post, Story, and Scheduler modules.</p>
+            <p className="text-xs text-muted-foreground">Selected Pages are ticked for you when you open Reels, Posts, Stories, or the Scheduler.</p>
           )}
         </CardContent>
       </Card>
@@ -144,14 +148,14 @@ export default function PagesPage() {
         <CardContent className="space-y-4">
           <div className="flex flex-col md:flex-row gap-3">
             <Input placeholder="Search pages, IDs, accounts..." value={q} onChange={(e) => setQ(e.target.value)} className="md:max-w-sm" />
-            <select
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            <Select
+              className="w-auto"
               value={accountFilter}
               onChange={(e) => setAccountFilter(e.target.value)}
             >
               <option value="all">All accounts</option>
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
-            </select>
+            </Select>
           </div>
 
           {loading && <p className="text-sm text-muted-foreground">Loading pages...</p>}
@@ -159,8 +163,8 @@ export default function PagesPage() {
           {!loading && filtered.length === 0 && (
             <EmptyState
               title="No Pages found"
-              description="Connect a Facebook account via Meta OAuth, then use Refresh from Meta to synchronize authorized Pages."
-              action={<Button onClick={() => (window.location.hash = '#/accounts')}><Flag className="h-4 w-4 mr-2" />Go to Accounts</Button>}
+              description="Connect a Facebook account via Meta OAuth, then use Sync from Meta to load authorized Pages."
+              action={<Button onClick={() => (window.location.hash = '#/accounts')}><Flag className="h-4 w-4" />Go to Accounts</Button>}
             />
           )}
 
@@ -174,21 +178,12 @@ export default function PagesPage() {
                       onClick={() => toggle(p.id)}
                       className="mt-1 text-primary"
                       title={isSelected ? 'Deselect Page' : 'Select Page'}
+                      aria-pressed={isSelected}
+                      aria-label={`Select ${p.pageName}`}
                     >
                       {isSelected ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5 text-muted-foreground" />}
                     </button>
-                    {p.profilePictureUrl ? (
-                      <img
-                        src={p.profilePictureUrl}
-                        alt=""
-                        className="h-10 w-10 rounded-full border border-border object-cover shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="h-10 w-10 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center font-semibold shrink-0">
-                        {(p.pageName || 'P').slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
+                    <Avatar src={p.profilePictureUrl} name={p.pageName} className="h-10 w-10" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-medium text-foreground truncate">{p.pageName}</p>
@@ -198,7 +193,7 @@ export default function PagesPage() {
                       <p className="text-[11px] text-muted-foreground mt-1 truncate">
                         {p.category ? `${p.category} · ` : ''}ID: {p.pageId}
                       </p>
-                      {p.lastErrorMessage && <p className="text-[11px] text-amber-400 mt-1 truncate">{p.lastErrorMessage}</p>}
+                      {p.lastErrorMessage && <p className="text-[11px] text-warning-text mt-1 truncate">{p.lastErrorMessage}</p>}
                     </div>
                   </div>
                   <div className="mt-3 flex items-center gap-2">
@@ -208,13 +203,10 @@ export default function PagesPage() {
                       onClick={() => navigate('/browser', { state: { page: p } })}
                       title="Prepare a managed browser tab for this Page"
                     >
-                      <ExternalLink className="h-3.5 w-3.5 mr-1" /> Open
+                      <ExternalLink className="h-3.5 w-3.5" /> Open
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => (window.location.hash = '#/history')} title="View publishing history">
-                      <History className="h-3.5 w-3.5 mr-1" /> History
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => toggle(p.id)}>
-                      {isSelected ? 'Deselect' : 'Select'}
+                      <History className="h-3.5 w-3.5" /> History
                     </Button>
                   </div>
                 </div>

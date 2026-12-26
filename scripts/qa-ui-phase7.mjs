@@ -91,7 +91,7 @@ try {
   await page.getByTestId('automation-scheduled-at').fill(futureLocal())
   await page.getByTestId('automation-retry-count').fill('1')
   await page.getByTestId('automation-save').click()
-  await page.waitForSelector('[data-testid="automation-notice"]')
+  await page.waitForSelector('[data-testid="automation-form-message"]')
   const createdRow = page.locator('[data-testid="automation-task"]').filter({ hasText: taskName })
   await createdRow.waitFor()
   check('UI task builder creates a persisted task', await createdRow.isVisible())

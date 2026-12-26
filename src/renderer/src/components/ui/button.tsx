@@ -12,7 +12,7 @@ const buttonVariants = cva(
         outline: 'border border-input bg-transparent hover:bg-accent hover:text-accent-foreground',
         ghost: 'hover:bg-accent hover:text-accent-foreground',
         destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-        success: 'bg-emerald-600 text-white hover:bg-emerald-600/90'
+        success: 'bg-emerald-700 text-white hover:bg-emerald-800'
       },
       size: {
         default: 'h-10 px-4 py-2',

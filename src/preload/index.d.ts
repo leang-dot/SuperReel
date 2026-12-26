@@ -2,6 +2,8 @@ export type DesktopApi = {
   getVersion: () => Promise<string>
   getPlatform: () => Promise<string>
   getBackendPort: () => Promise<number | null>
+  getApiToken: () => Promise<string>
+  savePdf: (suggestedName: string) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
   getRuntimePaths: () => Promise<{
     mode: 'development' | 'packaged'
     userDataDir: string

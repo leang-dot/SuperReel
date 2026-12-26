@@ -35,11 +35,41 @@ export function formatBytes(bytes: number | undefined | null): string {
   return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
 }
 
-export function statusTone(status: string | undefined | null): 'default' | 'success' | 'warning' | 'danger' | 'muted' {
+export type Tone = 'default' | 'success' | 'warning' | 'danger' | 'muted'
+
+const TONES: Record<Exclude<Tone, 'default'>, string[]> = {
+  success: ['connected', 'completed', 'published', 'ready', 'running', 'ok', 'active', 'approved', 'open', 'manual completed', 'manual_completed'],
+  warning: ['pending', 'processing', 'scheduled', 'waiting_for_user_action', 'loading', 'uploading', 'requires manual action', 'requires_manual_action', 'needs verification', 'pending_approval', 'paused'],
+  danger: ['failed', 'error', 'expired', 'disconnected'],
+  muted: ['draft', 'cancelled', 'stopped', 'rejected', 'closed']
+}
+
+export function statusTone(status: string | undefined | null): Tone {
   const s = (status || '').toLowerCase()
-  if (['connected', 'completed', 'published', 'ready', 'running', 'ok'].includes(s)) return 'success'
-  if (['pending', 'processing', 'scheduled', 'waiting_for_user_action', 'loading', 'uploading', 'requires manual action', 'manual completed', 'manual_completed'].includes(s)) return 'warning'
-  if (['failed', 'error', 'expired', 'disconnected', 'cancelled'].includes(s)) return 'danger'
-  if (['draft'].includes(s)) return 'muted'
-  return 'muted'
+  return (Object.keys(TONES) as Array<keyof typeof TONES>).find((tone) => TONES[tone].includes(s)) || 'muted'
+}
+
+const LABELS: Record<string, string> = {
+  'needs verification': 'Check on Facebook',
+  requires_manual_action: 'Requires manual action',
+  pending_approval: 'awaiting approval',
+  manual_completed: 'manual completed',
+  approval_required: 'Approval needed',
+  publish_succeeded: 'Published',
+  publish_failed: 'Failed',
+  retry_scheduled: 'Will retry',
+  task_paused: 'Paused',
+  task_stopped: 'Stopped',
+  task_started: 'Started'
+}
+
+/** What people read. The stored value stays the same. */
+export function statusLabel(status: string | undefined | null): string {
+  if (!status) return ''
+  const text = LABELS[status.toLowerCase()] || status.replace(/_/g, ' ')
+  return text[0].toUpperCase() + text.slice(1)
+}
+
+export function pageNames(items: any[] | undefined): string {
+  return (items || []).map((i) => i.page?.pageName).filter(Boolean).join(', ') || 'No Page'
 }

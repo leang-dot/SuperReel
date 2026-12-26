@@ -15,6 +15,8 @@ export interface DesktopApi {
   getVersion: () => Promise<string>
   getPlatform: () => Promise<string>
   getBackendPort: () => Promise<number | null>
+  getApiToken: () => Promise<string>
+  savePdf: (suggestedName: string) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
   getRuntimePaths: () => Promise<RuntimePaths>
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>
   selectDirectory: () => Promise<string | null>

@@ -514,7 +514,7 @@ export async function getAnalyticsOverview(filters: AnalyticsFilters = {}) {
         scheduledFor: { gte: range.sinceUtc, lt: range.untilUtcExclusive },
         ...(taskId ? { taskId } : {}),
         ...(accountId ? { accountId } : {}),
-        ...(pageId ? { OR: [{ pageId }, { publishJob: { items: { some: { pageId } } } }] } : {}),
+        ...(pageId ? { AND: [{ OR: [{ pageId }, { publishJob: { items: { some: { pageId } } } }] }] } : {}),
         ...(contentTypeFilter ? { contentType: contentTypeFilter } : {}),
         ...(q ? { OR: [{ error: { contains: filters.q } }, { task: { name: { contains: filters.q } } }] } : {})
       },

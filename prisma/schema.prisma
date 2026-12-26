@@ -133,6 +133,7 @@ model MediaFile {
   @@index([folderId])
   @@index([mediaType])
   @@index([publishingStatus])
+  @@index([checksum])
 }
 
 model ScheduledPost {
@@ -180,6 +181,8 @@ model PublishingHistory {
   @@index([publishedAt])
   @@index([status])
   @@index([jobItemId])
+  @@index([mediaId])
+  @@index([pageId, publishedAt])
 }
 
 model PublishJob {
@@ -188,7 +191,7 @@ model PublishJob {
   contentType          String          // reel | picture | story
   caption              String?
   hashtags             String?
-  status               String          @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action | Scheduled
+  status               String          @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action | Scheduled | Needs Verification
   scheduledAt          DateTime?
   timezone             String          @default("Asia/Phnom_Penh")
   publishAttemptedAt   DateTime?
@@ -234,7 +237,7 @@ model PublishJobItem {
   id             String            @id @default(cuid())
   jobId          String
   pageId         String
-  status         String            @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action
+  status         String            @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action | Scheduled | Needs Verification
   platformPostId String?
   postUrl        String?
   errorMessage   String?
@@ -352,6 +355,7 @@ model AutomationTaskExecution {
   @@index([scheduledFor])
   @@index([pageId])
   @@index([accountId])
+  @@index([publishJobId])
 }
 
 model AutomationNotification {

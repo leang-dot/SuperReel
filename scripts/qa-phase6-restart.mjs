@@ -283,7 +283,7 @@ try {
   const interruptedAfter = await prisma.publishJob.findUnique({ where: { id: interruptedJob.id }, include: { items: true } })
   const interruptedHistoryRows = await prisma.publishingHistory.findMany({ where: { jobItem: { jobId: interruptedJob.id } } })
   check('interrupted job recovered from stuck Uploading', interruptedAfter?.status !== 'Uploading', `status=${interruptedAfter?.status} locked=${Boolean(interruptedAfter?.lockedAt)}`)
-  check('interrupted job ends in Scheduled retry or real mock publish', ['Scheduled', 'Published'].includes(interruptedAfter?.status), `status=${interruptedAfter?.status}`)
+  check('interrupted job is not sent again but needs checking', interruptedAfter?.status === 'Needs Verification', `status=${interruptedAfter?.status}`)
   check('interrupted job has no fake/duplicate published history', interruptedHistoryRows.length <= 1 && interruptedHistoryRows.every((h) => h.status !== 'published' || Boolean(h.postId)), JSON.stringify(interruptedHistoryRows.map((h) => ({ status: h.status, postId: h.postId, source: h.source }))))
   if (interruptedAfter?.status === 'Published') {
     check('interrupted retry publication has one real history row', interruptedHistoryRows.length === 1 && interruptedHistoryRows[0].status === 'published' && Boolean(interruptedHistoryRows[0].postId), `count=${interruptedHistoryRows.length}`)
@@ -316,7 +316,7 @@ try {
 
   const interruptedFinal = await prisma.publishJob.findUnique({ where: { id: interruptedJob.id } })
   const interruptedHistoryFinal = await prisma.publishingHistory.count({ where: { jobItem: { jobId: interruptedJob.id } } })
-  check('interrupted job has no duplicate publication after extra ticks', interruptedHistoryFinal <= 1 && ['Scheduled', 'Published'].includes(interruptedFinal?.status), `status=${interruptedFinal?.status} history=${interruptedHistoryFinal}`)
+  check('interrupted job has no duplicate publication after extra ticks', interruptedHistoryFinal === 0 && interruptedFinal?.status === 'Needs Verification', `status=${interruptedFinal?.status} history=${interruptedHistoryFinal}`)
 
   const passed = results.filter((r) => r.ok).length
   const failed = results.length - passed

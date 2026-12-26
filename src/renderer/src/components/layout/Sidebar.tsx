@@ -30,55 +30,49 @@ const navItems = [
   { to: '/scheduler', label: 'Scheduler', icon: CalendarClock },
   { to: '/history', label: 'Publishing History', icon: History },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/automation', label: 'Automation', icon: Bot },
-  { to: '/settings', label: 'Settings', icon: Settings }
+  { to: '/automation', label: 'Automation', icon: Bot }
 ]
+const settingsItem = { to: '/settings', label: 'Settings', icon: Settings }
+
+function NavItem({ to, label, icon: Icon }: (typeof navItems)[number]) {
+  return (
+    <NavLink
+      to={to}
+      end={to === '/'}
+      title={label}
+      className={({ isActive }) =>
+        cn(
+          'flex items-center justify-center gap-3 rounded-lg border px-3 py-2.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:justify-start',
+          isActive
+            ? 'border-primary/20 bg-primary/10 font-medium text-info-text'
+            : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+        )
+      }
+    >
+      <Icon className="h-4 w-4 shrink-0" aria-hidden />
+      <span className="sr-only lg:not-sr-only lg:truncate">{label}</span>
+    </NavLink>
+  )
+}
 
 export function Sidebar() {
   return (
-    <aside className="hidden lg:flex lg:w-72 lg:flex-col border-r bg-card/60 backdrop-blur-sm">
-      <div className="h-16 px-5 flex items-center gap-3 border-b">
-        <div className="h-9 w-9 rounded-xl bg-primary/15 text-primary flex items-center justify-center shadow-glow">
-          <Sparkles className="h-5 w-5" />
+    <aside className="flex w-16 shrink-0 flex-col border-r bg-card lg:w-60">
+      <div className="flex h-16 shrink-0 items-center justify-center gap-2.5 border-b px-3 lg:justify-start">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+          <Sparkles className="h-5 w-5" aria-hidden />
         </div>
-        <div className="min-w-0">
+        <div className="hidden min-w-0 lg:block">
           <div className="font-semibold tracking-tight text-foreground">SuperReel</div>
-          <div className="text-[11px] text-muted-foreground truncate">Facebook Manager & Automation</div>
+          <div className="truncate text-[11px] tracking-tight text-muted-foreground">Facebook Manager & Automation</div>
         </div>
       </div>
-      <ScrollArea className="flex-1 p-3">
-        <nav className="space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/'}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors',
-                    isActive
-                      ? 'bg-primary/10 text-primary border border-primary/20'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
-                  )
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            )
-          })}
-        </nav>
-      </ScrollArea>
-      <div className="p-4 border-t">
-        <div className="rounded-lg border bg-background/50 p-3">
-          <div className="text-xs font-medium text-foreground">Production release</div>
-          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-            Accounts, publishing, scheduling, automation, and analytics are active. Meta Insights sync uses official Graph APIs and reports unavailable metrics explicitly. Story auto-publishing is manual-only.
-          </p>
-        </div>
-      </div>
+      <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col">
+        <ScrollArea className="min-h-0 flex-1 space-y-0.5 p-3">
+          {navItems.map((item) => <NavItem key={item.to} {...item} />)}
+        </ScrollArea>
+        <div className="border-t p-3"><NavItem {...settingsItem} /></div>
+      </nav>
     </aside>
   )
 }

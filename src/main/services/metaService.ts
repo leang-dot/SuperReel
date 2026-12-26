@@ -5,6 +5,16 @@ export const REQUIRED_SCOPES = [
   'pages_manage_metadata'
 ] as const
 
+/** Supported by Meta until 2028-07-29. See https://developers.facebook.com/docs/graph-api/changelog */
+export const GRAPH_API_VERSION = 'v25.0'
+
+const RATE_LIMIT_CODES = [4, 17, 32, 341, 613]
+const EXPIRED_TOKEN_SUBCODES = [458, 459, 460, 463, 464, 467]
+
+export function isRateLimitCode(code: unknown): boolean {
+  return RATE_LIMIT_CODES.includes(Number(code))
+}
+
 export class MetaApiError extends Error {
   code?: string
   subcode?: number
@@ -16,6 +26,15 @@ export class MetaApiError extends Error {
     this.code = details?.code
     this.subcode = details?.subcode
     this.type = details?.type
+  }
+
+  /** The user must log in again. Permission, rate-limit and network errors do not count. */
+  get isExpiredToken(): boolean {
+    return [102, 190].includes(Number(this.code)) || EXPIRED_TOKEN_SUBCODES.includes(Number(this.subcode))
+  }
+
+  get isRateLimited(): boolean {
+    return isRateLimitCode(this.code)
   }
 
   get isTokenProblem(): boolean {
@@ -33,13 +52,31 @@ type MetaConfig = {
   oauthBase: string
 }
 
+let savedCredentials: { appId: string; appSecret: string } | null = null
+
+/** Credentials saved in Settings. Environment variables take priority over them. */
+export function setSavedMetaCredentials(value: { appId: string; appSecret: string } | null): void {
+  savedCredentials = value
+}
+
+export function getMetaCredentialSource(): 'environment' | 'app' | 'none' {
+  if (process.env.META_APP_ID && process.env.META_APP_SECRET) return 'environment'
+  return savedCredentials ? 'app' : 'none'
+}
+
+export function getMetaAppInfo(): { appId: string; redirectUri: string } {
+  const c = getConfig()
+  return { appId: c.appId, redirectUri: c.redirectUri }
+}
+
 function getConfig(): MetaConfig {
+  const fromEnv = Boolean(process.env.META_APP_ID && process.env.META_APP_SECRET)
   return {
-    appId: process.env.META_APP_ID || '',
-    appSecret: process.env.META_APP_SECRET || '',
+    appId: (fromEnv ? process.env.META_APP_ID : savedCredentials?.appId) || '',
+    appSecret: (fromEnv ? process.env.META_APP_SECRET : savedCredentials?.appSecret) || '',
     redirectUri: process.env.META_REDIRECT_URI || 'http://localhost:4310/api/auth/meta/callback',
-    graphBase: process.env.META_GRAPH_BASE_URL || 'https://graph.facebook.com/v20.0',
-    oauthBase: process.env.META_OAUTH_BASE_URL || 'https://www.facebook.com/v20.0/dialog/oauth'
+    graphBase: process.env.META_GRAPH_BASE_URL || `https://graph.facebook.com/${GRAPH_API_VERSION}`,
+    oauthBase: process.env.META_OAUTH_BASE_URL || `https://www.facebook.com/${GRAPH_API_VERSION}/dialog/oauth`
   }
 }
 
@@ -88,6 +125,16 @@ async function graphGet<T = any>(pathname: string, params: Record<string, string
   }
   if (!res.ok) throw new MetaApiError(`Meta API request failed (${res.status}).`)
   return body as T
+}
+
+/** Asks Meta for an app token, which only works when the ID and secret match. */
+export async function testMetaCredentials(appId: string, appSecret: string): Promise<void> {
+  const data = await graphGet<{ access_token?: string }>('/oauth/access_token', {
+    client_id: appId,
+    client_secret: appSecret,
+    grant_type: 'client_credentials'
+  })
+  if (!data.access_token) throw new MetaApiError('Meta did not accept these app credentials.')
 }
 
 export async function exchangeCodeForToken(code: string): Promise<{ accessToken: string; expiresIn?: number }> {
@@ -323,14 +370,20 @@ export async function publishReelToPage(params: {
   fileSize: number
   description?: string
   videoState?: 'PUBLISHED'
+  /** Called with the Meta video ID before anything is public, so it survives a crash. */
+  onVideoCreated?: (videoId: string) => Promise<void>
+  /** Called right before the request that makes the Reel public. */
+  onCommit?: () => void
 }): Promise<{ videoId: string; success: boolean }> {
   const start = await graphPost<{ video_id?: string; upload_url?: string }>(`/${encodeURIComponent(params.pageId)}/video_reels`, {
     upload_phase: 'start',
     access_token: params.pageToken
   })
   if (!start.video_id) throw new MetaApiError('Meta did not return a Reel video_id.')
-  const uploadUrl = start.upload_url || `https://rupload.facebook.com/video-upload/v20.0/${start.video_id}`
+  await params.onVideoCreated?.(start.video_id)
+  const uploadUrl = start.upload_url || `https://rupload.facebook.com/video-upload/${GRAPH_API_VERSION}/${start.video_id}`
   await ruploadVideo({ uploadUrl, accessToken: params.pageToken, filePath: params.filePath, fileSize: params.fileSize })
+  params.onCommit?.()
   const finish = await graphPost<{ success?: boolean; post_id?: string; id?: string }>(`/${encodeURIComponent(params.pageId)}/video_reels`, {
     video_id: start.video_id,
     upload_phase: 'finish',
@@ -340,6 +393,30 @@ export async function publishReelToPage(params: {
   })
   if (!finish.success) throw new MetaApiError('Meta did not confirm Reel publish success.')
   return { videoId: start.video_id, success: true }
+}
+
+export type ReelState = { state: 'published' | 'failed' | 'processing'; message?: string }
+
+/** Meta accepts a Reel before it has processed it, so "accepted" is not yet "published". */
+export async function getReelState(videoId: string, pageToken: string): Promise<ReelState> {
+  type Phase = { status?: string; publish_status?: string; error?: { message?: string } }
+  const data = await graphGet<{ status?: {
+    video_status?: string
+    uploading_phase?: Phase
+    processing_phase?: Phase
+    publishing_phase?: Phase
+  } }>(`/${encodeURIComponent(videoId)}`, { fields: 'status', access_token: pageToken })
+  const status = data.status || {}
+  const phases = [status.uploading_phase, status.processing_phase, status.publishing_phase]
+  const failedPhase = phases.find((p) => p?.status === 'error' || p?.publish_status === 'error')
+  if (failedPhase || ['error', 'expired', 'upload_failed'].includes(status.video_status || '')) {
+    return { state: 'failed', message: failedPhase?.error?.message || `Facebook could not process this Reel (${status.video_status || 'error'}).` }
+  }
+  const publishing = status.publishing_phase
+  if (publishing?.publish_status === 'published' || (!publishing?.publish_status && ['complete', 'completed'].includes(publishing?.status || ''))) {
+    return { state: 'published' }
+  }
+  return { state: 'processing' }
 }
 
 export function getStoryPublishingCapability(): { supported: boolean; status: 'Requires Manual Action'; reason: string } {

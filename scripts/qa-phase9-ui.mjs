@@ -61,6 +61,8 @@ try {
     } else {
       await page.waitForTimeout(450)
     }
+    // Pages load on demand, and the first load on a cold dev server takes longer.
+    await page.locator('h1').first().waitFor({ timeout: 15000 }).catch(() => {})
     const titleVisible = await page.locator('h1').first().isVisible().catch(() => false)
     const bodyText = await page.locator('body').innerText().catch(() => '')
     check(`${route.label} renders without broken state`, titleVisible && route.text.test(bodyText), `h1=${titleVisible}`)
@@ -73,8 +75,8 @@ try {
   await page.goto(`http://localhost:5173/#/automation`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(500)
   check('Automation labels Story as manual-only', /Story \(manual workflow only\)/i.test(await page.locator('body').innerText()))
-  const searchPlaceholder = await page.getByPlaceholder(/Search \(unsupported/).getAttribute('placeholder').catch(() => '')
-  check('Global search shows honest unsupported state', /unsupported/i.test(searchPlaceholder || ''), searchPlaceholder || 'missing')
+  const deadSearch = await page.locator('header input').count()
+  check('Top bar has no search box that does nothing', deadSearch === 0, `${deadSearch} input(s) in the top bar`)
 
   // Notifications panel via topbar bell
   await page.getByTestId('topbar-notifications').click()

@@ -147,15 +147,16 @@ export async function connectMetaAccount(params: {
   })
 }
 
+/** Only an expired or revoked login changes the status; a network blip must not block publishing. */
 export async function markAccountTokenProblem(accountId: string, err: unknown): Promise<void> {
   const db = getDb()
-  const tokenProblem = err instanceof MetaApiError && err.isTokenProblem
+  const tokenProblem = err instanceof MetaApiError && err.isExpiredToken
   const message = safeError(err)
 
   await db.facebookAccount.update({
     where: { id: accountId },
     data: {
-      connectionStatus: tokenProblem ? 'expired' : 'error',
+      ...(tokenProblem ? { connectionStatus: 'expired' } : {}),
       lastErrorMessage: message
     }
   }).catch(() => undefined)
@@ -216,7 +217,11 @@ export async function syncAccountPages(accountId: string): Promise<{ count: numb
     if (!decrypted) throw new Error('Stored access token is empty.')
     token = decrypted
   } catch (err) {
-    await markAccountTokenProblem(accountId, err)
+    // The stored login itself is unreadable, so the account cannot be used.
+    await db.facebookAccount.update({
+      where: { id: accountId },
+      data: { connectionStatus: 'error', lastErrorMessage: safeError(err) }
+    })
     throw err
   }
 
