@@ -17,6 +17,7 @@ const loaders = [
   ['/history', () => import('./pages/HistoryPage')],
   ['/automation', () => import('./pages/AutomationPage')],
   ['/analytics', () => import('./pages/AnalyticsPage')],
+  ['/ldplayer', () => import('./pages/LdPlayerPage')],
   ['/settings', () => import('./pages/SettingsPage')]
 ] as const
 

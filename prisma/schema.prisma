@@ -26,6 +26,7 @@ model FacebookAccount {
   publishJobs        PublishJob[]
   automationTasks    AutomationTask[]
     insightSnapshots   PageInsightSnapshot[]
+  ldEmulators        LdEmulator[]
 
   @@index([connectionStatus])
 }
@@ -50,6 +51,7 @@ model FacebookPage {
   publishJobItems    PublishJobItem[]
   taskLinks          AutomationTaskPage[]
   insightSnapshots   PageInsightSnapshot[]
+  ldPostJobs         LdPostJob[]
 
   @@unique([accountId, pageId])
   @@index([accountId])
@@ -129,6 +131,7 @@ model MediaFile {
   scheduledPosts   ScheduledPost[]
   publishingHistory PublishingHistory[]
   publishJobs      PublishJobMedia[]
+  ldPostJobs       LdPostJob[]
 
   @@index([folderId])
   @@index([mediaType])
@@ -442,6 +445,50 @@ model PageInsightSnapshot {
   @@index([status])
   @@index([syncedAt])
   @@unique([pageId, metric, period, sinceDate, untilDate, rangePreset])
+}
+
+model LdEmulator {
+  id              String    @id @default(cuid())
+  name            String
+  index           Int       @unique
+  status          String    @default("offline") // offline | online | busy | error
+  accountId       String?
+  ldPlayerPath    String?
+  adbPort         Int?
+  lastSeenAt      DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  account         FacebookAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  postJobs        LdPostJob[]
+
+  @@index([status])
+  @@index([accountId])
+}
+
+model LdPostJob {
+  id            String    @id @default(cuid())
+  emulatorId    String
+  pageId        String
+  mediaId       String?
+  mediaUrl      String?
+  caption       String?
+  hashtags      String?
+  scheduledAt   DateTime?
+  status        String    @default("pending") // pending | queued | posting | posted | failed | cancelled
+  postMethod    String    @default("screen_tap") // screen_tap | api
+  lastError     String?
+  postedAt      DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  emulator      LdEmulator   @relation(fields: [emulatorId], references: [id], onDelete: Cascade)
+  page          FacebookPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  media         MediaFile?   @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+
+  @@index([emulatorId])
+  @@index([pageId])
+  @@index([status])
+  @@index([scheduledAt])
 }
 
 model AnalyticsSyncState {
