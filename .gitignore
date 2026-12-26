@@ -1,0 +1,27 @@
+﻿node_modules
+dist
+out
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+prisma/dev.db
+prisma/*.db
+.DS_Store
+Thumbs.db
+*.log
+coverage
+.playwright
+
+# Local/runtime artifacts
+artifacts/
+release/
+BrowserProfiles/
+Media/
+
+# Generated local deliverables (large)
+SuperReel-Full-Testing-Walkthrough.webm
+SuperReel-Full-Testing-Walkthrough.mp4

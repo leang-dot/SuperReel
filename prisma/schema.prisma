@@ -1,0 +1,460 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model FacebookAccount {
+  id                 String           @id @default(cuid())
+  accountName        String
+  metaUserId         String?          @unique
+  encryptedAccessToken String?
+  tokenExpiresAt     DateTime?
+  scopes             String?           // JSON array of granted OAuth scopes
+  connectionStatus   String           @default("disconnected") // connected | disconnected | expired | error
+  lastSyncedAt       DateTime?
+  lastErrorMessage   String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  pages              FacebookPage[]
+  browserSessions    BrowserSession[]
+  auditLogs          AuditLog[]
+  oauthStates        OAuthState[]
+  publishJobs        PublishJob[]
+  automationTasks    AutomationTask[]
+    insightSnapshots   PageInsightSnapshot[]
+
+  @@index([connectionStatus])
+}
+
+model FacebookPage {
+  id                 String            @id @default(cuid())
+  accountId          String
+  pageId             String
+  pageName           String
+  category           String?
+  profilePictureUrl  String?
+  encryptedPageToken String?
+  connectionStatus   String            @default("disconnected") // connected | disconnected | expired | error
+  lastErrorMessage   String?
+  tasksCount         Int               @default(0)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  account            FacebookAccount   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  scheduledPosts     ScheduledPost[]
+  publishingHistory  PublishingHistory[]
+  automationTasks    AutomationTask[]
+  publishJobItems    PublishJobItem[]
+  taskLinks          AutomationTaskPage[]
+  insightSnapshots   PageInsightSnapshot[]
+
+  @@unique([accountId, pageId])
+  @@index([accountId])
+  @@index([connectionStatus])
+}
+
+model BrowserSession {
+  id          String          @id @default(cuid())
+  accountId   String?
+  sessionName String
+  status      String          @default("idle") // idle | running | error | closed
+  groupName   String?
+  profilePath String?
+  lastUrl     String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  account     FacebookAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  tabs        BrowserTab[]
+
+  @@index([accountId])
+  @@index([status])
+}
+
+model BrowserTab {
+  id         String         @id @default(cuid())
+  sessionId  String
+  tabName    String
+  url        String?
+  status     String         @default("open") // open | loading | closed | error
+  active     Boolean        @default(false)
+  pageRef    String?        // optional linked FacebookPage.id
+  order      Int            @default(0)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  session    BrowserSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+}
+
+model MediaFolder {
+  id           String       @id @default(cuid())
+  parentFolderId String?
+  folderName   String
+  path         String       @unique
+  scope        String       @default("library") // library | account | page | system
+  accountId    String?
+  pageRefId    String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  parent       MediaFolder? @relation("FolderTree", fields: [parentFolderId], references: [id], onDelete: Cascade)
+  children     MediaFolder[] @relation("FolderTree")
+  files        MediaFile[]
+
+  @@index([parentFolderId])
+  @@index([scope])
+}
+
+model MediaFile {
+  id               String            @id @default(cuid())
+  folderId         String
+  filename         String
+  originalName     String
+  filePath         String            @unique
+  mediaType        String            // image | video
+  mimeType         String?
+  fileSize         Int
+  duration         Float?            // seconds, for video
+  width            Int?
+  height           Int?
+  tags             String?           // JSON array string
+  description      String?
+  publishingStatus String            @default("ready") // ready | draft | scheduled | published | failed
+  checksum         String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  folder           MediaFolder       @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  scheduledPosts   ScheduledPost[]
+  publishingHistory PublishingHistory[]
+  publishJobs      PublishJobMedia[]
+
+  @@index([folderId])
+  @@index([mediaType])
+  @@index([publishingStatus])
+}
+
+model ScheduledPost {
+  id           String         @id @default(cuid())
+  pageId       String
+  mediaId      String?
+  contentType  String         // reel | picture | story | text
+  caption      String?
+  hashtags     String?
+  scheduledAt  DateTime
+  timezone     String         @default("Asia/Phnom_Penh")
+  status       String         @default("pending") // pending | processing | completed | failed | cancelled | waiting_for_user_action
+  attemptCount Int            @default(0)
+  lastError    String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  page         FacebookPage   @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  media        MediaFile?     @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  task         AutomationTask?
+
+  @@index([pageId])
+  @@index([status])
+  @@index([scheduledAt])
+}
+
+model PublishingHistory {
+  id           String       @id @default(cuid())
+  pageId       String
+  mediaId      String?
+  postId       String?      // platform post/reel/story id
+  postUrl      String?
+  contentType  String
+  caption      String?
+  publishedAt  DateTime     @default(now())
+  status       String       // published | failed
+  errorMessage String?
+  source       String       @default("manual") // manual | scheduled | automation
+  jobItemId    String?
+  createdAt    DateTime     @default(now())
+  page         FacebookPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  media        MediaFile?   @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  jobItem      PublishJobItem? @relation(fields: [jobItemId], references: [id], onDelete: SetNull)
+
+  @@index([pageId])
+  @@index([publishedAt])
+  @@index([status])
+  @@index([jobItemId])
+}
+
+model PublishJob {
+  id                   String          @id @default(cuid())
+  accountId            String
+  contentType          String          // reel | picture | story
+  caption              String?
+  hashtags             String?
+  status               String          @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action | Scheduled
+  scheduledAt          DateTime?
+  timezone             String          @default("Asia/Phnom_Penh")
+  publishAttemptedAt   DateTime?
+  completedAt          DateTime?
+  lastError            String?
+  lastSchedulerError   String?
+  dedupeKey            String?
+  createdBy            String          @default("user")
+  scheduledBy          String          @default("user")
+  lockedAt             DateTime?
+  scheduleAttemptCount Int             @default(0)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  account              FacebookAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  media                PublishJobMedia[]
+  items                PublishJobItem[]
+  executions           AutomationTaskExecution[]
+  notifications        AutomationNotification[]
+
+  @@index([accountId])
+  @@index([status])
+  @@index([contentType])
+  @@index([createdAt])
+  @@index([dedupeKey])
+  @@index([scheduledAt])
+  @@index([lockedAt])
+}
+
+model PublishJobMedia {
+  id        String     @id @default(cuid())
+  jobId     String
+  mediaId   String
+  sortOrder Int        @default(0)
+  job       PublishJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  media     MediaFile  @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, mediaId])
+  @@index([jobId])
+  @@index([mediaId])
+}
+
+model PublishJobItem {
+  id             String            @id @default(cuid())
+  jobId          String
+  pageId         String
+  status         String            @default("Draft") // Draft | Ready | Uploading | Published | Failed | Cancelled | Requires Manual Action
+  platformPostId String?
+  postUrl        String?
+  errorMessage   String?
+  errorCode      String?
+  retryCount     Int               @default(0)
+  lastAttemptAt  DateTime?
+  publishedAt    DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  job            PublishJob        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  page           FacebookPage      @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  history        PublishingHistory[]
+
+  @@unique([jobId, pageId])
+  @@index([jobId])
+  @@index([pageId])
+  @@index([status])
+}
+
+model AutomationTask {
+  id              String        @id @default(cuid())
+  name            String
+  description     String?
+  taskType        String        // publish_reel | publish_picture | publish_story | sync_pages | media_scan (legacy)
+  contentType     String        @default("picture") // reel | picture | story
+  accountId       String?
+  targetPageId    String?       // legacy single Page; use pages for multi-Page tasks
+  scheduledPostId String?       @unique
+  status          String        @default("active") // active | paused | pending_approval | completed | failed | stopped
+  enabled         Boolean       @default(true)
+  payload         String?       // JSON config (legacy/extension data)
+  scheduleType    String        @default("one_time") // one_time | recurring
+  recurrence      String?       // daily | weekly | custom
+  intervalMinutes Int?
+  timezone        String        @default("Asia/Phnom_Penh")
+  scheduledAt     DateTime?     // initial/legacy scheduled time
+  nextRunAt       DateTime?
+  startAt         DateTime?
+  endAt           DateTime?
+  maxExecutions   Int?
+  executedCount   Int           @default(0)
+  retryCount      Int           @default(0)
+  retryDelayMinutes Int         @default(5)
+  requiresApproval Boolean      @default(false)
+  mediaSelection  String        @default("manual") // manual | folder
+  mediaFolderId   String?
+  mediaIds        String?       // JSON array of MediaFile ids for manual selection
+  caption         String?
+  hashtags        String?
+  dedupeKey       String?
+  lastRunAt       DateTime?
+  lastResult      String?
+  lastError       String?
+  lockedAt        DateTime?
+  executedAt      DateTime?     // legacy
+  errorMessage    String?       // legacy
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  account         FacebookAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  targetPage      FacebookPage? @relation(fields: [targetPageId], references: [id], onDelete: SetNull)
+  scheduledPost   ScheduledPost? @relation(fields: [scheduledPostId], references: [id], onDelete: SetNull)
+  pages           AutomationTaskPage[]
+  executions      AutomationTaskExecution[]
+  notifications   AutomationNotification[]
+
+  @@index([status])
+  @@index([scheduledAt])
+  @@index([nextRunAt])
+  @@index([taskType])
+  @@index([accountId])
+  @@index([dedupeKey])
+}
+
+model AutomationTaskPage {
+  id        String        @id @default(cuid())
+  taskId    String
+  pageId    String
+  sortOrder Int           @default(0)
+  task      AutomationTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  page      FacebookPage  @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, pageId])
+  @@index([taskId])
+  @@index([pageId])
+}
+
+model AutomationTaskExecution {
+  id            String        @id @default(cuid())
+  taskId        String
+  publishJobId  String?
+  dedupeKey     String?       @unique
+  scheduledFor  DateTime
+  attempt       Int           @default(1)
+  retryCount    Int           @default(0)
+  status        String        @default("pending") // pending | pending_approval | approved | running | published | failed | rejected | cancelled | skipped | requires_manual_action
+  startedAt     DateTime?
+  completedAt   DateTime?
+  result        String?       // JSON result, never a fake publish
+  error         String?
+  approvalStatus String?      // not_required | pending | approved | rejected
+  approvedBy    String?
+  approvedAt    DateTime?
+  rejectedReason String?
+  accountId     String?
+  pageId        String?       // primary Page for filtering
+  contentType   String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  task          AutomationTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  publishJob    PublishJob?   @relation(fields: [publishJobId], references: [id], onDelete: SetNull)
+  notifications AutomationNotification[]
+
+  @@index([taskId])
+  @@index([status])
+  @@index([scheduledFor])
+  @@index([pageId])
+  @@index([accountId])
+}
+
+model AutomationNotification {
+  id           String                  @id @default(cuid())
+  type         String                  // task_started | publish_succeeded | publish_failed | approval_required | task_paused | retry_scheduled | task_stopped
+  title        String
+  message      String
+  status       String                  @default("unread") // unread | read
+  dedupeKey    String                  @unique
+  taskId       String?
+  executionId  String?
+  publishJobId String?
+  metadata     String?                 // JSON
+  readAt       DateTime?
+  createdAt    DateTime                @default(now())
+  task         AutomationTask?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  execution    AutomationTaskExecution? @relation(fields: [executionId], references: [id], onDelete: SetNull)
+  publishJob   PublishJob?             @relation(fields: [publishJobId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([taskId])
+}
+
+model AuditLog {
+  id         String          @id @default(cuid())
+  accountId  String?
+  level      String          @default("info") // info | warn | error
+  action     String
+  message    String
+  metadata   String?         // JSON
+  createdAt  DateTime        @default(now())
+  account    FacebookAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([action])
+}
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model OAuthState {
+  id           String          @id @default(cuid())
+  state        String          @unique
+  accountId    String?
+  createdAt    DateTime        @default(now())
+  expiresAt    DateTime
+  usedAt       DateTime?
+  account      FacebookAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([accountId])
+}
+
+model PageInsightSnapshot {
+  id             String       @id @default(cuid())
+  accountId      String
+  pageId         String
+  metric         String
+  period         String       // day | week | days_28 | lifetime | range
+  rangePreset    String?      // today|last_7d|last_30d|last_90d|this_month|previous_month|custom
+  sinceDate      String?      // YYYY-MM-DD in report timezone
+  untilDate      String?      // YYYY-MM-DD in report timezone
+  value          Float?
+  valueJson      String?      // raw metric payload for non-scalar values
+  status         String       @default("ok") // ok | unavailable | no_permission | unsupported | error | not_synced
+  source         String       @default("meta_insights")
+  note           String?
+  syncedAt       DateTime?
+  fetchedAt      DateTime     @default(now())
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  account        FacebookAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  page           FacebookPage    @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([pageId])
+  @@index([metric])
+  @@index([period])
+  @@index([sinceDate, untilDate])
+  @@index([status])
+  @@index([syncedAt])
+  @@unique([pageId, metric, period, sinceDate, untilDate, rangePreset])
+}
+
+model AnalyticsSyncState {
+  id           String   @id @default(cuid())
+  scopeType    String   // page | account | global
+  scopeId      String   @default("")
+  rangePreset  String   @default("")
+  sinceDate    String   @default("")
+  untilDate    String   @default("")
+  status       String   @default("never") // never | ok | partial | error
+  lastSyncedAt DateTime?
+  lastError    String?
+  metadata     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([scopeType, scopeId, rangePreset, sinceDate, untilDate])
+  @@index([status])
+  @@index([lastSyncedAt])
+}

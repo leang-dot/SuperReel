@@ -1,0 +1,152 @@
+{
+  "name": "superreel",
+  "version": "0.1.0",
+  "description": "SuperReel - Multi-Account Facebook Manager & Social Media Automation Desktop Application",
+  "main": "./out/main/index.js",
+  "author": {
+    "name": "SuperReel",
+    "email": "support@superreel.local"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev --name init",
+    "qa:phase1": "node scripts/qa-phase1.mjs",
+    "qa:ui": "node scripts/qa-ui.mjs",
+    "qa:meta-mock": "node scripts/mock-meta.mjs",
+    "qa:phase2": "node scripts/qa-phase2.mjs",
+    "qa:phase3": "node scripts/qa-phase3.mjs",
+    "qa:phase4": "node scripts/qa-phase4.mjs",
+    "qa:ui:browser": "node scripts/qa-ui-browser.mjs",
+    "qa:ui:media": "node scripts/qa-ui-media.mjs",
+    "prisma:studio": "prisma studio",
+    "postinstall": "prisma generate",
+    "dist": "npm run build && electron-builder --win",
+    "qa:phase5": "node scripts/qa-phase5.mjs",
+    "qa:ui:phase5": "node scripts/qa-ui-phase5.mjs",
+    "qa:phase6": "node scripts/qa-phase6.mjs",
+    "qa:ui:phase6": "node scripts/qa-ui-phase6.mjs",
+    "qa:phase6:restart": "node scripts/qa-phase6-restart.mjs",
+    "qa:phase7": "node scripts/qa-phase7.mjs",
+    "qa:ui:phase7": "node scripts/qa-ui-phase7.mjs",
+    "qa:phase8": "node scripts/qa-phase8.mjs",
+    "qa:ui:phase8": "node scripts/qa-ui-phase8.mjs",
+    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "qa:phase9": "node scripts/qa-phase9.mjs",
+    "qa:phase9:ui": "node scripts/qa-phase9-ui.mjs",
+    "qa:phase9:install": "node scripts/qa-phase9-install.mjs"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cors": "^2.8.5",
+    "date-fns": "^4.1.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.468.0",
+    "playwright": "^1.49.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "recharts": "^2.15.0",
+    "tailwind-merge": "^2.5.5",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@electron-toolkit/preload": "^3.0.1",
+    "@electron-toolkit/utils": "^3.0.0",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.14",
+    "@types/react-dom": "^18.3.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "postcss": "^8.4.49",
+    "prisma": "^5.22.0",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.superreel.app",
+    "productName": "SuperReel",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json",
+      "node_modules/**/*",
+      {
+        "from": "node_modules/.prisma",
+        "to": "node_modules/.prisma",
+        "filter": ["**/*"]
+      },
+      "prisma/migrations/**/*",
+      "prisma/schema.prisma"
+    ],
+    "extraResources": [
+      {
+        "from": "prisma/migrations",
+        "to": "prisma/migrations"
+      },
+      {
+        "from": "prisma/schema.prisma",
+        "to": "prisma/schema.prisma"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "resources/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "signAndEditExecutable": false,
+      "forceCodeSigning": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SuperReel",
+      "uninstallDisplayName": "SuperReel",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "copyright": "Copyright (c) 2026 SuperReel",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/@prisma/**/*",
+      "node_modules/.prisma/**/*",
+      "node_modules/prisma/**/*"
+    ]
+  },
+  "packageManager": "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871"
+}
