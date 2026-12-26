@@ -16,6 +16,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useUpdate } from '@/hooks/useUpdate'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
 const navItems = [
@@ -56,6 +57,7 @@ function NavItem({ to, label, icon: Icon }: (typeof navItems)[number]) {
 }
 
 export function Sidebar() {
+  const version = useUpdate()?.current
   return (
     <aside className="flex w-16 shrink-0 flex-col border-r bg-card lg:w-60">
       <div className="flex h-16 shrink-0 items-center justify-center gap-2.5 border-b px-3 lg:justify-start">
@@ -71,7 +73,10 @@ export function Sidebar() {
         <ScrollArea className="min-h-0 flex-1 space-y-0.5 p-3">
           {navItems.map((item) => <NavItem key={item.to} {...item} />)}
         </ScrollArea>
-        <div className="border-t p-3"><NavItem {...settingsItem} /></div>
+        <div className="border-t p-3">
+          <NavItem {...settingsItem} />
+          {version && <p className="mt-2 hidden px-3 text-xs text-muted-foreground lg:block" data-testid="app-version">Version {version}</p>}
+        </div>
       </nav>
     </aside>
   )

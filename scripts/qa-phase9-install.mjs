@@ -1,16 +1,17 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 const ROOT = process.cwd()
+const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
 const results = []
 function check(name, ok, detail='') { results.push({name, ok:!!ok, detail}); console.log(`${ok?'PASS':'FAIL'} ${name}${detail?` :: ${detail}`:''}`) }
 
 const devDb = path.join(ROOT,'prisma','dev.db')
 const before = statSync(devDb)
 
-const setup = path.join(ROOT,'release','SuperReel-Setup-0.1.0.exe')
+const setup = path.join(ROOT,'release',`SuperReel-Setup-${VERSION}.exe`)
 const unpacked = path.join(ROOT,'release','win-unpacked','SuperReel.exe')
-const blockmap = path.join(ROOT,'release','SuperReel-Setup-0.1.0.exe.blockmap')
+const blockmap = path.join(ROOT,'release',`SuperReel-Setup-${VERSION}.exe.blockmap`)
 const builderYaml = path.join(ROOT,'release','builder-effective-config.yaml')
 const latestYml = path.join(ROOT,'release','latest.yml')
 

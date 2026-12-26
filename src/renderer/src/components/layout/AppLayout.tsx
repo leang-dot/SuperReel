@@ -2,6 +2,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { useCallback, useEffect, useState } from 'react'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
+import { UpdateBar } from './UpdateBar'
 
 export type LayoutContext = {
   refreshKey: number
@@ -35,6 +36,7 @@ export function AppLayout() {
       <Sidebar />
       <div id="app-column" className="flex-1 min-w-0 flex flex-col">
         <Topbar onRefresh={refresh} refreshing={refreshing} />
+        <UpdateBar />
         <main id="main-scroll" className="flex-1 min-h-0 overflow-auto p-4 md:p-6">
           <div className="mx-auto max-w-[1600px] space-y-6">
             <Outlet context={{ refreshKey, refresh, setRefreshing } satisfies LayoutContext} />

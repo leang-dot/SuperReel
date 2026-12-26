@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { PrismaClient } from '@prisma/client'
 
 const ROOT = process.cwd()
+const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
 const ART = path.join(ROOT, 'artifacts', 'qa-runtime')
 const API = 'http://127.0.0.1:4310'
 const MOCK = 'http://127.0.0.1:4399'
@@ -52,7 +53,7 @@ check('NSIS target configured', JSON.stringify(pkg.build?.win || {}).includes('n
 check('Build icon configured', pkg.build?.win?.icon === 'build/icon.ico')
 check('build/icon.ico exists', existsSync(path.join(ROOT,'build','icon.ico')))
 check('build/icon.png exists', existsSync(path.join(ROOT,'build','icon.png')))
-check('Installer artifact exists', existsSync(path.join(ROOT,'release','SuperReel-Setup-0.1.0.exe')), 'release/SuperReel-Setup-0.1.0.exe')
+check('Installer artifact exists', existsSync(path.join(ROOT,'release',`SuperReel-Setup-${VERSION}.exe`)), `release/SuperReel-Setup-${VERSION}.exe`)
 const unpackedExe = path.join(ROOT,'release','win-unpacked','SuperReel.exe')
 check('Unpacked app exists', existsSync(unpackedExe))
 

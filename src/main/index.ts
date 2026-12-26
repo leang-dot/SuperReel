@@ -8,6 +8,7 @@ import { startBackend, stopBackend, getBackendPort } from './server'
 import { getDb, disconnectDb } from './db'
 import { getRuntimePaths } from './runtimePaths'
 import { getApiToken } from './apiSecurity'
+import { checkForUpdates, getUpdateState, installUpdate, startUpdates } from './services/updateService'
 
 let mainWindow: BrowserWindow | null = null
 let shutdown: Promise<void> | null = null
@@ -31,6 +32,16 @@ process.on('unhandledRejection', (reason) => {
   logStartup('Unhandled rejection', reason)
   console.error('[startup] unhandled rejection', reason)
 })
+
+/** Saves everything and stops the services. Safe to call more than once. */
+function finishWork(): Promise<void> {
+  shutdown ??= stopBackend()
+    .catch((err) => logStartup('Shutdown error', err))
+    .then(() => disconnectDb())
+    .catch(() => undefined)
+    .then(() => { shutdownDone = true })
+  return shutdown
+}
 
 function resolveIcon(): string | undefined {
   const candidates = [
@@ -103,6 +114,9 @@ function registerIpc(): void {
   ipcMain.handle('app:getPlatform', () => process.platform)
   ipcMain.handle('app:getBackendPort', () => getBackendPort())
   ipcMain.handle('app:getApiToken', () => getApiToken())
+  ipcMain.handle('update:state', () => getUpdateState())
+  ipcMain.handle('update:check', () => checkForUpdates(true))
+  ipcMain.handle('update:install', () => installUpdate())
   ipcMain.handle('app:savePdf', async (event, suggestedName: string) => {
     const owner = BrowserWindow.fromWebContents(event.sender)
     if (!owner) return { ok: false, error: 'Window not found.' }
@@ -209,6 +223,12 @@ app.whenReady().then(async () => {
     logStartup('Main window failed to create', err)
   }
 
+  startUpdates({
+    notify: (state) => mainWindow?.webContents.send('update:changed', state),
+    log: logStartup,
+    beforeInstall: finishWork
+  })
+
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -228,14 +248,11 @@ app.on('before-quit', (event) => {
   if (shutdownDone) return
   logStartup('Quit requested')
   event.preventDefault()
-  shutdown ??= stopBackend()
-    .catch((err) => logStartup('Shutdown error', err))
-    .then(() => disconnectDb())
-    .catch(() => undefined)
-    .then(() => {
-      shutdownDone = true
-      if (reopenAfterQuit) app.relaunch()
-      app.quit()
-    })
+  void finishWork().then(() => {
+    // During an update the installer opens the app again.
+    if (getUpdateState().status === 'installing') return
+    if (reopenAfterQuit) app.relaunch()
+    app.quit()
+  })
 })
 }
