@@ -96,6 +96,22 @@ import {
   stopAllBrowserActivity
 } from '../services/browserService'
 import {
+  createPostJob,
+  deletePostJob,
+  downloadVideoFromUrl,
+  getLdPlayerSetup,
+  launchEmulator,
+  linkAccountToEmulator,
+  listEmulators,
+  listPostJobs,
+  quitEmulator,
+  setLdConsolePath,
+  syncEmulators,
+  updatePostJob
+} from '../services/ldplayerService'
+import { takeScreenshot } from '../services/ldAdbService'
+import { getRunnerState, startRunner, stopRunner, runTick, runSingleJob } from '../services/ldJobRunner'
+import {
   buildAuthorizationUrl,
   computePermissionStatus,
   debugToken,
@@ -579,6 +595,106 @@ export function registerRoutes(app: Express): void {
   } })))
   app.post('/api/automation/notifications/read-all', asyncHandler(async (_req, res) => res.json({ ok: true, data: { affected: await markAllNotificationsRead() } })))
   app.post('/api/automation/notifications/:id/read', asyncHandler(async (req, res) => res.json({ ok: true, data: await markNotificationRead(param(req, 'id')) })))
+
+  // LDPlayer
+  app.get('/api/ldplayer/setup', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: await getLdPlayerSetup() })
+  }))
+  app.post('/api/ldplayer/setup', asyncHandler(async (req, res) => {
+    const consolePath = String(req.body?.consolePath || '').trim()
+    if (!consolePath) return res.status(400).json({ ok: false, error: 'consolePath is required' })
+    const result = await setLdConsolePath(consolePath)
+    if (!result.ok) return res.status(400).json({ ok: false, error: result.error })
+    res.json({ ok: true })
+  }))
+  app.get('/api/ldplayer/emulators', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: await listEmulators() })
+  }))
+  app.post('/api/ldplayer/emulators/sync', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: await syncEmulators() })
+  }))
+  app.post('/api/ldplayer/emulators/:index/launch', asyncHandler(async (req, res) => {
+    const index = parseInt(param(req, 'index'), 10)
+    if (isNaN(index)) return res.status(400).json({ ok: false, error: 'Invalid index' })
+    const result = await launchEmulator(index)
+    if (!result.ok) return res.status(500).json({ ok: false, error: result.error })
+    res.json({ ok: true })
+  }))
+  app.post('/api/ldplayer/emulators/:index/quit', asyncHandler(async (req, res) => {
+    const index = parseInt(param(req, 'index'), 10)
+    if (isNaN(index)) return res.status(400).json({ ok: false, error: 'Invalid index' })
+    const result = await quitEmulator(index)
+    if (!result.ok) return res.status(500).json({ ok: false, error: result.error })
+    res.json({ ok: true })
+  }))
+  app.post('/api/ldplayer/emulators/:id/link', asyncHandler(async (req, res) => {
+    const accountId = typeof req.body?.accountId === 'string' ? req.body.accountId : null
+    res.json({ ok: true, data: await linkAccountToEmulator(param(req, 'id'), accountId) })
+  }))
+  app.get('/api/ldplayer/jobs', asyncHandler(async (req, res) => {
+    res.json({ ok: true, data: await listPostJobs({
+      emulatorId: typeof req.query.emulatorId === 'string' ? req.query.emulatorId : undefined,
+      pageId: typeof req.query.pageId === 'string' ? req.query.pageId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined
+    }) })
+  }))
+  app.post('/api/ldplayer/jobs', asyncHandler(async (req, res) => {
+    res.json({ ok: true, data: await createPostJob({
+      emulatorId: String(req.body?.emulatorId || ''),
+      pageId: String(req.body?.pageId || ''),
+      mediaId: typeof req.body?.mediaId === 'string' ? req.body.mediaId : null,
+      mediaUrl: typeof req.body?.mediaUrl === 'string' ? req.body.mediaUrl : null,
+      caption: typeof req.body?.caption === 'string' ? req.body.caption : '',
+      hashtags: typeof req.body?.hashtags === 'string' ? req.body.hashtags : '',
+      scheduledAt: typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt : null,
+      postMethod: typeof req.body?.postMethod === 'string' ? req.body.postMethod : 'screen_tap'
+    }) })
+  }))
+  app.patch('/api/ldplayer/jobs/:id', asyncHandler(async (req, res) => {
+    res.json({ ok: true, data: await updatePostJob(param(req, 'id'), {
+      caption: typeof req.body?.caption === 'string' ? req.body.caption : undefined,
+      hashtags: typeof req.body?.hashtags === 'string' ? req.body.hashtags : undefined,
+      scheduledAt: req.body?.scheduledAt !== undefined ? (req.body.scheduledAt || null) : undefined,
+      status: typeof req.body?.status === 'string' ? req.body.status : undefined,
+      mediaId: typeof req.body?.mediaId === 'string' ? req.body.mediaId : undefined,
+      mediaUrl: typeof req.body?.mediaUrl === 'string' ? req.body.mediaUrl : undefined
+    }) })
+  }))
+  app.delete('/api/ldplayer/jobs/:id', asyncHandler(async (req, res) => {
+    await deletePostJob(param(req, 'id'))
+    res.json({ ok: true })
+  }))
+  app.post('/api/ldplayer/download', asyncHandler(async (req, res) => {
+    const url = String(req.body?.url || '').trim()
+    if (!url) return res.status(400).json({ ok: false, error: 'url is required' })
+    try { new URL(url) } catch { return res.status(400).json({ ok: false, error: 'Invalid URL' }) }
+    res.json({ ok: true, data: await downloadVideoFromUrl(url) })
+  }))
+
+  // LDPlayer runner / automation
+  app.get('/api/ldplayer/runner/state', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: getRunnerState() })
+  }))
+  app.post('/api/ldplayer/runner/start', asyncHandler(async (_req, res) => {
+    startRunner()
+    res.json({ ok: true, data: getRunnerState() })
+  }))
+  app.post('/api/ldplayer/runner/stop', asyncHandler(async (_req, res) => {
+    stopRunner()
+    res.json({ ok: true, data: getRunnerState() })
+  }))
+  app.post('/api/ldplayer/runner/tick', asyncHandler(async (_req, res) => {
+    res.json({ ok: true, data: await runTick() })
+  }))
+  app.post('/api/ldplayer/jobs/:id/run', asyncHandler(async (req, res) => {
+    res.json({ ok: true, data: await runSingleJob(param(req, 'id')) })
+  }))
+  app.post('/api/ldplayer/emulators/:index/screenshot', asyncHandler(async (req, res) => {
+    const index = parseInt(param(req, 'index'), 10)
+    if (isNaN(index)) return res.status(400).json({ ok: false, error: 'Invalid index' })
+    const screenshotPath = await takeScreenshot(index)
+    res.json({ ok: true, data: { path: screenshotPath } })
+  }))
 
   // Settings
   app.get('/api/settings', asyncHandler(async (_req, res) => res.json({ ok: true, data: await getSettings() })))

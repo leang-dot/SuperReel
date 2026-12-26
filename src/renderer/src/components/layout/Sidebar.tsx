@@ -12,6 +12,7 @@ import {
   History,
   Bot,
   BarChart3,
+  Gamepad2,
   Settings,
   Sparkles
 } from 'lucide-react'
@@ -31,7 +32,8 @@ const navItems = [
   { to: '/scheduler', label: 'Scheduler', icon: CalendarClock },
   { to: '/history', label: 'Publishing History', icon: History },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/automation', label: 'Automation', icon: Bot }
+  { to: '/automation', label: 'Automation', icon: Bot },
+  { to: '/ldplayer', label: 'LDPlayer', icon: Gamepad2 }
 ]
 const settingsItem = { to: '/settings', label: 'Settings', icon: Settings }
 

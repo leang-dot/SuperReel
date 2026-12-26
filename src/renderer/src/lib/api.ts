@@ -236,6 +236,36 @@ export const api = {
   setSelectedPages: (pageIds: string[]) =>
     request<string[]>('/api/selection/pages', { method: 'POST', body: JSON.stringify({ pageIds }) }),
 
+  // LDPlayer
+  ldSetup: () => request<{ installed: boolean; consolePath: string | null; version: string | null }>('/api/ldplayer/setup'),
+  ldSetPath: (consolePath: string) => request<any>('/api/ldplayer/setup', { method: 'POST', body: JSON.stringify({ consolePath }) }),
+  ldEmulators: () => request<any[]>('/api/ldplayer/emulators'),
+  ldSyncEmulators: () => request<any[]>('/api/ldplayer/emulators/sync', { method: 'POST' }),
+  ldLaunchEmulator: (index: number) => request<any>(`/api/ldplayer/emulators/${index}/launch`, { method: 'POST' }),
+  ldQuitEmulator: (index: number) => request<any>(`/api/ldplayer/emulators/${index}/quit`, { method: 'POST' }),
+  ldLinkAccount: (emulatorId: string, accountId: string | null) =>
+    request<any>(`/api/ldplayer/emulators/${emulatorId}/link`, { method: 'POST', body: JSON.stringify({ accountId }) }),
+  ldJobs: (params?: { emulatorId?: string; pageId?: string; status?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.emulatorId) sp.set('emulatorId', params.emulatorId)
+    if (params?.pageId) sp.set('pageId', params.pageId)
+    if (params?.status) sp.set('status', params.status)
+    const qs = sp.toString()
+    return request<any[]>(`/api/ldplayer/jobs${qs ? `?${qs}` : ''}`)
+  },
+  ldCreateJob: (payload: { emulatorId: string; pageId: string; mediaId?: string | null; mediaUrl?: string | null; caption?: string; hashtags?: string; scheduledAt?: string | null; postMethod?: string }) =>
+    request<any>('/api/ldplayer/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  ldUpdateJob: (id: string, patch: any) =>
+    request<any>(`/api/ldplayer/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  ldDeleteJob: (id: string) => request<any>(`/api/ldplayer/jobs/${id}`, { method: 'DELETE' }),
+  ldDownloadVideo: (url: string) => request<{ filePath: string; filename: string }>('/api/ldplayer/download', { method: 'POST', body: JSON.stringify({ url }) }),
+  ldRunnerState: () => request<{ running: boolean; processing: boolean; lastTickAt: string | null; lastError: string | null; processed: number; failed: number }>('/api/ldplayer/runner/state'),
+  ldRunnerStart: () => request<any>('/api/ldplayer/runner/start', { method: 'POST' }),
+  ldRunnerStop: () => request<any>('/api/ldplayer/runner/stop', { method: 'POST' }),
+  ldRunnerTick: () => request<{ processed: number; skipped: number; errors: number }>('/api/ldplayer/runner/tick', { method: 'POST' }),
+  ldRunJob: (id: string) => request<{ success: boolean; error?: string; steps?: string[] }>(`/api/ldplayer/jobs/${id}/run`, { method: 'POST' }),
+  ldScreenshot: (index: number) => request<{ path: string }>(`/api/ldplayer/emulators/${index}/screenshot`, { method: 'POST' }),
+
   browserSessions: () => request<any[]>('/api/browser/sessions'),
   browserState: () => request<{ scrolling: string[]; paused: string[]; sessions: number }>('/api/browser/state'),
   createBrowserSession: (params: { sessionName: string; accountId?: string | null }) =>
