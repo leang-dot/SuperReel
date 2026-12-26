@@ -57,8 +57,8 @@ npm run dist:win
 
 The release artifacts are written to `release/`:
 
-- `release/SuperReel-Setup-0.1.0.exe` — NSIS x64 installer (per-user install, optional install directory, Desktop and Start Menu shortcuts, custom `build/icon.ico` icon)
-- `release/SuperReel-Setup-0.1.0.exe.blockmap` — delta-update block map
+- `release/SuperReel-Setup-1.0.0.exe` — NSIS x64 installer (per-user install, optional install directory, Desktop and Start Menu shortcuts, custom `build/icon.ico` icon)
+- `release/SuperReel-Setup-1.0.0.exe.blockmap` — delta-update block map
 - `release/win-unpacked/SuperReel.exe` — unpacked application for smoke testing
 
 Packaged installs store all persistent data outside the install directory, under Electron `userData` (`%AppData%\SuperReel` for a per-user install):
@@ -72,7 +72,7 @@ Packaged installs store all persistent data outside the install directory, under
 | Startup/diagnostics log | `%AppData%\SuperReel\logs\startup.log` |
 | Active backend port | `%AppData%\SuperReel\backend-port.txt` |
 
-- **Install:** run `release\SuperReel-Setup-0.1.0.exe` and choose an install directory (per-user install; Desktop/Start Menu shortcuts optional). Launch from the Start Menu shortcut or the installed `SuperReel.exe`.
+- **Install:** run `release\SuperReel-Setup-1.0.0.exe` and choose an install directory (per-user install; Desktop/Start Menu shortcuts optional). Launch from the Start Menu shortcut or the installed `SuperReel.exe`.
 - **Install/upgrade:** the app creates the database if missing, backs up the existing database to `superreel.db.backup-<timestamp>` (plus `-wal`/`-shm` siblings) before applying migrations, and never resets, deletes, or overwrites existing user data. On migration failure, startup reports a clear error and leaves the backed-up database intact for recovery.
 - **Backup and restore:** close SuperReel, then copy the entire `%AppData%\SuperReel` folder (database, `Media`, `BrowserProfiles`, settings) to a safe backup location. To restore, close SuperReel, replace `%AppData%\SuperReel` with the backup copy (or restore just `data\superreel.db` and its `.backup-<timestamp>` file if rolling back a migration), and relaunch. Do not restore a database while the app is running.
 - **Uninstall:** the NSIS uninstaller removes the application and shortcuts; Windows `userData` (`%AppData%\SuperReel`) is preserved by design. Back up that folder before uninstalling if you want to keep or move your data.
@@ -216,3 +216,15 @@ Real Meta OAuth requires real credentials and authorized Pages; no real credenti
 - `npm run prisma:migrate` — run dev migration
 - `npm run dist:win` — build Windows x64 NSIS installer into `release/` (requires `build/icon.ico`)
 - `node scripts/qa-regression-legacy.mjs --seed qa:phase1 qa:phase2 qa:phase3 qa:phase4 qa:phase5 qa:phase6 qa:ui qa:ui:browser qa:ui:media qa:ui:phase5 qa:ui:phase6` — run Phase 1–6 backend/UI QA on one isolated DB
+
+## Release a new version
+
+Installed apps look for a newer version on GitHub Releases when they open and every 4 hours. When there is one, a bar with **Update now** appears at the top of the app.
+
+1. Merge your changes into `main`.
+2. Run `npm version patch` (1.0.0 becomes 1.0.1). Use `minor` for 1.1.0 or `major` for 2.0.0.
+3. Run `git push --follow-tags`.
+
+GitHub Actions (`.github/workflows/release.yml`) then builds the installer and publishes it. Do not delete `latest.yml` or the `.blockmap` file from a release: the app needs them to update.
+
+People on a version without the update bar must install 1.0.0 or later once by hand.

@@ -11,7 +11,19 @@ export type RuntimePaths = {
   logsDir: string
 }
 
+export type UpdateState = {
+  status: 'unsupported' | 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'installing' | 'error'
+  current: string
+  latest: string | null
+  percent: number
+  message: string | null
+}
+
 export interface DesktopApi {
+  getUpdateState: () => Promise<UpdateState>
+  checkForUpdates: () => Promise<UpdateState>
+  installUpdate: () => Promise<UpdateState>
+  onUpdate: (listener: (state: UpdateState) => void) => () => void
   getVersion: () => Promise<string>
   getPlatform: () => Promise<string>
   getBackendPort: () => Promise<number | null>

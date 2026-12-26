@@ -1,6 +1,6 @@
 {
   "name": "superreel",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "SuperReel - Multi-Account Facebook Manager & Social Media Automation Desktop Application",
   "main": "./out/main/index.js",
   "author": {
@@ -26,7 +26,7 @@
     "qa:ui:media": "node --import ./scripts/_qa-auth.mjs scripts/qa-ui-media.mjs",
     "prisma:studio": "prisma studio",
     "postinstall": "prisma generate",
-    "dist": "npm run build && electron-builder --win",
+    "dist": "npm run build && electron-builder --win --publish never",
     "qa:phase5": "node --import ./scripts/_qa-auth.mjs scripts/qa-phase5.mjs",
     "qa:ui:phase5": "node --import ./scripts/_qa-auth.mjs scripts/qa-ui-phase5.mjs",
     "qa:phase6": "node --import ./scripts/_qa-auth.mjs scripts/qa-phase6.mjs",
@@ -36,9 +36,11 @@
     "qa:ui:phase7": "node --import ./scripts/_qa-auth.mjs scripts/qa-ui-phase7.mjs",
     "qa:phase8": "node --import ./scripts/_qa-auth.mjs scripts/qa-phase8.mjs",
     "qa:ui:phase8": "node --import ./scripts/_qa-auth.mjs scripts/qa-ui-phase8.mjs",
-    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "release:win": "npm run build && electron-builder --win nsis --x64 --publish always",
     "qa:phase9": "node --import ./scripts/_qa-auth.mjs scripts/qa-phase9.mjs",
     "qa:migrations": "node --import ./scripts/_qa-auth.mjs scripts/qa-migrations.mjs",
+    "qa:update": "node scripts/qa-update.mjs",
     "qa:safety": "node --import ./scripts/_qa-auth.mjs scripts/qa-safety.mjs",
     "qa:ui:fixes": "node --import ./scripts/_qa-auth.mjs scripts/qa-ui-fixes.mjs",
     "qa:phase9:ui": "node --import ./scripts/_qa-auth.mjs scripts/qa-phase9-ui.mjs",
@@ -51,6 +53,7 @@
     "cors": "^2.8.5",
     "date-fns": "^4.1.0",
     "dotenv": "^16.4.7",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "lucide-react": "^0.468.0",
     "playwright": "^1.49.1",
@@ -87,6 +90,12 @@
       "buildResources": "build",
       "output": "release"
     },
+    "publish": {
+      "provider": "github",
+      "owner": "leang-dot",
+      "repo": "SuperReel",
+      "releaseType": "release"
+    },
     "files": [
       "out/**/*",
       "package.json",
@@ -94,7 +103,9 @@
       {
         "from": "node_modules/.prisma",
         "to": "node_modules/.prisma",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       "prisma/migrations/**/*",
       "prisma/schema.prisma"

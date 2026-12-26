@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Notice, type NoticeTone } from '@/components/ui/notice'
 import { Select } from '@/components/ui/field'
+import { useUpdate } from '@/hooks/useUpdate'
 import { PageHeader } from '@/components/PageHeader'
 import { timezoneOptions } from '@/lib/zonedTime'
 import { api, type MetaStatus } from '@/lib/api'
@@ -29,6 +30,7 @@ type Message = { tone: NoticeTone; text: string }
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme()
+  const update = useUpdate()
   const { refreshKey } = useOutletContext<LayoutContext>()
   const [timezone, setTimezone] = useState('Asia/Phnom_Penh')
   const [saving, setSaving] = useState(false)
@@ -207,6 +209,19 @@ export default function SettingsPage() {
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
             <Row label="App version" value={runtime?.version || version || 'dev'} />
+            {update && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+                <p role="status" data-testid="update-status" className={update.status === 'error' ? 'text-danger-text' : 'text-muted-foreground'}>
+                  {update.status === 'unsupported' ? 'Updates work in the installed app only.'
+                    : update.status === 'checking' ? 'Checking for updates...'
+                    : update.status === 'latest' ? 'You have the latest version.'
+                    : update.status === 'error' ? update.message
+                    : update.latest ? `Version ${update.latest} is ready. Use the bar at the top.`
+                    : 'SuperReel looks for updates by itself.'}
+                </p>
+                <Button size="sm" variant="outline" data-testid="update-check" disabled={!['idle', 'latest', 'error'].includes(update.status)} onClick={() => void window.desktop?.checkForUpdates()}>Check for updates</Button>
+              </div>
+            )}
             <Row label="Mode" value={runtime?.mode || (version ? 'packaged' : 'development')} />
             <Row label="User data" value={runtime?.userDataDir || 'App data folder'} />
             <Row label="Database" value={runtime?.databasePath || 'SQLite (managed by app)'} />
